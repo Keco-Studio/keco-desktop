@@ -3,6 +3,8 @@ const runner = @import("runner");
 const native_sdk = @import("native_sdk");
 const oauth = @import("oauth.zig");
 const config = @import("config.zig");
+const url_policy = @import("url_policy.zig");
+const file_transfer = @import("file_transfer.zig");
 
 pub const panic = std.debug.FullPanic(native_sdk.debug.capturePanic);
 
@@ -14,7 +16,8 @@ const App = struct {
     source_mode: enum { startup, handoff, failure } = .startup,
     handoff_buffer: [16 * 1024]u8 = undefined,
     handoff_len: usize = 0,
-    bridge_handlers: [1]native_sdk.bridge.AsyncHandler = undefined,
+    transfers: file_transfer.TransferManager,
+    bridge_handlers: [6]native_sdk.bridge.AsyncHandler = undefined,
 
     fn app(self: *@This()) native_sdk.App {
         return .{
@@ -36,11 +39,38 @@ const App = struct {
     }
 
     fn bridge(self: *App) native_sdk.BridgeDispatcher {
-        self.bridge_handlers = .{.{
-            .name = "desktop.begin_google_oauth",
-            .context = self,
-            .invoke_fn = beginGoogleOAuth,
-        }};
+        self.bridge_handlers = .{
+            .{
+                .name = "desktop.begin_google_oauth",
+                .context = self,
+                .invoke_fn = beginGoogleOAuth,
+            },
+            .{
+                .name = "desktop.open_external_url",
+                .context = self,
+                .invoke_fn = openExternalUrl,
+            },
+            .{
+                .name = "desktop.save_file_begin",
+                .context = self,
+                .invoke_fn = saveFileBegin,
+            },
+            .{
+                .name = "desktop.save_file_chunk",
+                .context = self,
+                .invoke_fn = saveFileChunk,
+            },
+            .{
+                .name = "desktop.save_file_finish",
+                .context = self,
+                .invoke_fn = saveFileFinish,
+            },
+            .{
+                .name = "desktop.save_file_cancel",
+                .context = self,
+                .invoke_fn = saveFileCancel,
+            },
+        };
         return .{
             .policy = .{ .enabled = true, .commands = &bridge_policies },
             .async_registry = .{ .handlers = &self.bridge_handlers },
@@ -52,6 +82,123 @@ const App = struct {
         const self: *App = @ptrCast(@alignCast(context));
         try self.startGoogleOAuth();
         try responder.success(invocation.request.id, "{\"status\":\"started\"}");
+    }
+
+    fn openExternalUrl(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const Request = struct {
+            url: []const u8,
+            purpose: url_policy.Purpose,
+        };
+        var parsed = std.json.parseFromSlice(Request, std.heap.page_allocator, invocation.request.payload, .{
+            .ignore_unknown_fields = false,
+        }) catch return error.InvalidPayload;
+        defer parsed.deinit();
+
+        const decision = try url_policy.classify(parsed.value.url, parsed.value.purpose);
+        const self: *App = @ptrCast(@alignCast(context));
+        const runtime = self.runtime orelse return error.RuntimeUnavailable;
+        switch (decision) {
+            .allow => {},
+            .confirm => |confirmation| {
+                const answer = try runtime.showMessageDialog(.{
+                    .style = .warning,
+                    .title = "Open external link?",
+                    .message = "Keco Studio wants to open this website in your default browser.",
+                    .informative_text = confirmation.hostname,
+                    .primary_button = "Open",
+                    .secondary_button = "Cancel",
+                });
+                if (answer != .primary) {
+                    try responder.success(invocation.request.id, "{\"status\":\"cancelled\"}");
+                    return;
+                }
+            },
+        }
+
+        // url_policy is the authorization boundary for this app-defined command.
+        // Calling the platform service directly avoids widening the WebView's
+        // separate navigation allowlist to arbitrary HTTPS origins.
+        try runtime.options.platform.services.openExternalUrl(parsed.value.url);
+        try responder.success(invocation.request.id, "{\"status\":\"opened\"}");
+    }
+
+    fn saveFileBegin(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        if (self.transfers.hasActiveTransfer()) return error.TransferBusy;
+        const Request = struct {
+            suggestedName: []const u8,
+            mimeType: []const u8,
+            totalBytes: u64,
+        };
+        var parsed = std.json.parseFromSlice(Request, std.heap.page_allocator, invocation.request.payload, .{
+            .ignore_unknown_fields = false,
+        }) catch return error.InvalidPayload;
+        defer parsed.deinit();
+        try file_transfer.validateMetadata(parsed.value.suggestedName, parsed.value.mimeType, parsed.value.totalBytes);
+
+        const runtime = self.runtime orelse return error.RuntimeUnavailable;
+        var path_buffer: [native_sdk.platform.max_dialog_path_bytes]u8 = undefined;
+        const selected = try runtime.showSaveDialog(.{
+            .title = "Save file",
+            .default_name = parsed.value.suggestedName,
+        }, &path_buffer);
+        const result = try self.transfers.begin(
+            selected,
+            parsed.value.suggestedName,
+            parsed.value.mimeType,
+            parsed.value.totalBytes,
+        );
+        switch (result) {
+            .cancelled => try responder.success(invocation.request.id, "{\"status\":\"cancelled\"}"),
+            .started => |started| {
+                var output: [128]u8 = undefined;
+                const response = try std.fmt.bufPrint(&output, "{{\"status\":\"ready\",\"transferId\":\"{s}\"}}", .{started.transfer_id});
+                responder.success(invocation.request.id, response) catch |err| {
+                    self.transfers.abortActive();
+                    return err;
+                };
+            },
+        }
+    }
+
+    fn saveFileChunk(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        const Request = struct {
+            transferId: []const u8,
+            offset: u64,
+            data: []const u8,
+        };
+        var parsed = std.json.parseFromSlice(Request, std.heap.page_allocator, invocation.request.payload, .{
+            .ignore_unknown_fields = false,
+        }) catch {
+            self.transfers.abortActive();
+            return error.InvalidPayload;
+        };
+        defer parsed.deinit();
+        try self.transfers.appendChunk(parsed.value.transferId, parsed.value.offset, parsed.value.data);
+        try responder.success(invocation.request.id, "{\"status\":\"accepted\"}");
+    }
+
+    fn saveFileFinish(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const Request = struct { transferId: []const u8 };
+        var parsed = std.json.parseFromSlice(Request, std.heap.page_allocator, invocation.request.payload, .{
+            .ignore_unknown_fields = false,
+        }) catch return error.InvalidPayload;
+        defer parsed.deinit();
+        const self: *App = @ptrCast(@alignCast(context));
+        try self.transfers.finish(parsed.value.transferId);
+        try responder.success(invocation.request.id, "{\"status\":\"saved\"}");
+    }
+
+    fn saveFileCancel(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const Request = struct { transferId: []const u8 };
+        var parsed = std.json.parseFromSlice(Request, std.heap.page_allocator, invocation.request.payload, .{
+            .ignore_unknown_fields = false,
+        }) catch return error.InvalidPayload;
+        defer parsed.deinit();
+        const self: *App = @ptrCast(@alignCast(context));
+        try self.transfers.cancel(parsed.value.transferId);
+        try responder.success(invocation.request.id, "{\"status\":\"cancelled\"}");
     }
 
     fn startGoogleOAuth(self: *App) !void {
@@ -99,6 +246,7 @@ const App = struct {
         _ = runtime;
         const self: *App = @ptrCast(@alignCast(context));
         self.cancelOAuthWorker();
+        self.transfers.deinit();
     }
 
     fn consumeOAuthResult(self: *App, runtime: *native_sdk.Runtime) !void {
@@ -218,15 +366,25 @@ const OAuthWorker = struct {
 
 const allowed_origins = [_][]const u8{"https://keco-studio-main.vercel.app"};
 const allowed_authorization_urls = [_][]const u8{"https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/authorize*"};
-const bridge_policies = [_]native_sdk.BridgeCommandPolicy{.{
-    .name = "desktop.begin_google_oauth",
-    .origins = &allowed_origins,
-}};
+const bridge_policies = [_]native_sdk.BridgeCommandPolicy{
+    .{
+        .name = "desktop.begin_google_oauth",
+        .origins = &allowed_origins,
+    },
+    .{
+        .name = "desktop.open_external_url",
+        .origins = &allowed_origins,
+    },
+    .{ .name = "desktop.save_file_begin", .origins = &allowed_origins },
+    .{ .name = "desktop.save_file_chunk", .origins = &allowed_origins },
+    .{ .name = "desktop.save_file_finish", .origins = &allowed_origins },
+    .{ .name = "desktop.save_file_cancel", .origins = &allowed_origins },
+};
 const startup_url = "https://keco-studio-main.vercel.app/projects?desktop=1";
 const failure_url = "https://keco-studio-main.vercel.app/?desktop=1&oauth_error=desktop_oauth_failed";
 
 pub fn main(init: std.process.Init) !void {
-    var app = App{ .io = init.io };
+    var app = App{ .io = init.io, .transfers = file_transfer.TransferManager.init(init.io) };
     try runner.runWithOptions(app.app(), .{
         .app_name = "Keco Studio",
         .window_title = "Keco Studio",

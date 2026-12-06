@@ -6,16 +6,28 @@ import test from 'node:test';
 const desktopRoot = path.resolve(import.meta.dirname, '..');
 const read = (relativePath) => readFileSync(path.join(desktopRoot, relativePath), 'utf8');
 
-test('desktop manifest has one narrow remote WebView and OAuth bridge surface', () => {
+test('desktop manifest has one narrow remote WebView and origin-scoped bridge surface', () => {
   const manifest = JSON.parse(read('app.json'));
 
   assert.deepEqual(manifest.platforms, ['macos', 'windows']);
   assert.deepEqual(manifest.permissions, []);
   assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url']);
-  assert.deepEqual(manifest.bridge.commands, [{
-    name: 'desktop.begin_google_oauth',
-    origins: ['https://keco-studio-main.vercel.app'],
-  }]);
+  assert.deepEqual(manifest.bridge.commands, [
+    {
+      name: 'desktop.begin_google_oauth',
+      origins: ['https://keco-studio-main.vercel.app'],
+    },
+    {
+      name: 'desktop.open_external_url',
+      origins: ['https://keco-studio-main.vercel.app'],
+    },
+    ...[
+      'desktop.save_file_begin',
+      'desktop.save_file_chunk',
+      'desktop.save_file_finish',
+      'desktop.save_file_cancel',
+    ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
+  ]);
   assert.deepEqual(manifest.security.navigation.allowed_origins, ['https://keco-studio-main.vercel.app']);
   assert.deepEqual(manifest.security.navigation.external_links, {
     action: 'open_system_browser',
@@ -40,6 +52,58 @@ test('desktop shell opens the fixed production URL with one narrow OAuth bridge 
   assert.match(read('src/oauth.zig'), /select\.concurrent\(\.deadline, exchangeDeadlineTask, \.\{io\}\);/);
   assert.doesNotMatch(source, /native_sdk\.bridge\.Handler/);
   assert.doesNotMatch(source, /window\.zero|frontend\/|productionSource|std\.debug\.print/);
+});
+
+test('desktop external links use one origin-scoped command without widening navigation', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const source = read('src/main.zig');
+  const policy = read('src/url_policy.zig');
+
+  assert.deepEqual(manifest.bridge.commands.find(({ name }) => name === 'desktop.open_external_url'), {
+    name: 'desktop.open_external_url',
+    origins: ['https://keco-studio-main.vercel.app'],
+  });
+  assert.match(source, /desktop\.open_external_url/);
+  assert.match(source, /showMessageDialog/);
+  assert.match(policy, /checkout\.stripe\.com/);
+  assert.match(policy, /sales@keco\.studio/);
+  assert.match(policy, /keco-studio-main\.vercel\.app/);
+  assert.match(policy, /lulrcirmwwvvnupmwqcq\.supabase\.co/);
+  assert.doesNotMatch(JSON.stringify(manifest.security.navigation), /"\*"/);
+});
+
+test('desktop file saves are origin scoped and enforce bounded sequential transfer', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const source = read('src/main.zig');
+  const transfer = read('src/file_transfer.zig');
+  const saveCommands = [
+    'desktop.save_file_begin',
+    'desktop.save_file_chunk',
+    'desktop.save_file_finish',
+    'desktop.save_file_cancel',
+  ];
+
+  for (const name of saveCommands) {
+    assert.deepEqual(manifest.bridge.commands.find((command) => command.name === name), {
+      name,
+      origins: ['https://keco-studio-main.vercel.app'],
+    });
+    assert.match(source, new RegExp(name.replaceAll('.', '\\.')));
+  }
+  assert.match(transfer, /64 \* 1024 \* 1024/);
+  assert.match(transfer, /256 \* 1024/);
+  assert.match(transfer, /writePositionalAll/);
+  assert.match(transfer, /createFileAtomic/);
+  assert.match(transfer, /\.sync\(self\.io\)/);
+  assert.match(transfer, /\.replace\(self\.io\)/);
+});
+
+test('desktop save handlers roll back observable begin and chunk failures', () => {
+  const source = read('src/main.zig');
+
+  assert.match(source, /if \(self\.transfers\.hasActiveTransfer\(\)\) return error\.TransferBusy;[\s\S]*showSaveDialog/);
+  assert.match(source, /responder\.success\(invocation\.request\.id, response\) catch \|err\| \{[\s\S]*self\.transfers\.abortActive\(\);[\s\S]*return err;/);
+  assert.match(source, /parseFromSlice\(Request,[\s\S]*\) catch \{[\s\S]*self\.transfers\.abortActive\(\);[\s\S]*return error\.InvalidPayload;/);
 });
 
 test('desktop OAuth preserves a worker failure category for runtime diagnostics', () => {
@@ -82,4 +146,14 @@ test('desktop release workflow is owned at the repository root', () => {
   assert.match(workflow, /hdiutil detach -quiet -force "\$mount_point" \|\| true/);
   assert.equal((build.match(/\.win32_manifest = nativeSdkPath\(b, native_sdk_path, "assets\/native-sdk\.manifest"\);/g) ?? []).length, 2);
   assert.match(workflow, /-Dsupabase-anon-key="\$\{\{ secrets\.NEXT_PUBLIC_SUPABASE_ANON_KEY \}\}"/);
+  assert.equal((workflow.match(/zig build test /g) ?? []).length, 3);
+});
+
+test('Windows installer creates Start Menu and desktop shortcuts with the Keco icon', () => {
+  const installer = read('installer/KecoStudio.iss');
+  const shortcutContract = /Filename: "\{app\}\\bin\\keco-studio\.exe"; WorkingDir: "\{app\}\\bin"; IconFilename: "\{app\}\\app-icon\.ico"/g;
+
+  assert.match(installer, /Name: "\{autoprograms\}\\Keco Studio"/);
+  assert.match(installer, /Name: "\{autodesktop\}\\Keco Studio"/);
+  assert.equal((installer.match(shortcutContract) ?? []).length, 2);
 });

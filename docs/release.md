@@ -18,8 +18,9 @@ Do not add a service-role key or any database credentials to this repository.
 
 ## Release workflow
 
-Run `Release Desktop Apps` manually with a version without a leading `v`.
-The first standalone release version is `0.1.0-desktop.8`. The workflow builds
+Run `Release Desktop Apps` manually with a version without a leading `v` only
+after the platform and installed-app acceptance gates below pass. The 0.1.8
+workflow builds
 and validates these assets before it publishes the GitHub release:
 
 - `Keco-Studio-Setup-<version>-windows-x64.exe`
@@ -29,11 +30,28 @@ and validates these assets before it publishes the GitHub release:
 ## Installation and sign-in
 
 Windows users run the setup executable once, then launch `keco-studio.exe`
-from the installed shortcut or `E:\Keco Studio\bin\keco-studio.exe` when the
-installer was directed to that location. macOS users open the DMG matching
-their CPU architecture and move Keco Studio to Applications.
+from the Keco Studio desktop or Start Menu shortcut. Both installer-owned
+shortcuts use the packaged Keco icon. macOS users open the DMG matching their
+CPU architecture and move Keco Studio to Applications.
 
 An existing WebView session opens Projects. Google sign-in opens the system
 browser, returns through the local loopback callback, and then restores the
 session in the running desktop window. Cancelled or failed sign-in returns to
 the desktop login page with a retryable error.
+
+Stripe Checkout, support mail, media previews, and external document links open
+through the system application after native validation. Unknown HTTPS content
+hosts require confirmation. Downloads up to 64 MiB use the operating system
+save dialog and are written in bounded chunks; cancellation leaves no partial
+destination file.
+
+The MCP page still provides setup commands for external Codex and Claude
+clients. Version 0.1.8 does not include a local Skills runtime, MCP client, or
+local model provider.
+
+## Acceptance gates
+
+Before publishing, validate Windows x64, macOS x64, and macOS arm64 builds, then
+install each artifact and check authentication, Stripe test checkout, support
+mail, known and confirmed external links, all supported exports, save cancel and
+overwrite, shutdown cleanup, shortcut/icon creation, and uninstall cleanup.

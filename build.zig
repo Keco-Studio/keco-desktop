@@ -231,6 +231,18 @@ pub fn build(b: *std.Build) void {
     oauth_tests_mod.addImport("oauth", oauth_mod);
     const oauth_tests = b.addTest(.{ .root_module = oauth_tests_mod });
     test_step.dependOn(&b.addRunArtifact(oauth_tests).step);
+
+    const url_policy_mod = localModule(b, target, optimize, "src/url_policy.zig");
+    const url_policy_tests_mod = localModule(b, target, optimize, "tests/url_policy.test.zig");
+    url_policy_tests_mod.addImport("url_policy", url_policy_mod);
+    const url_policy_tests = b.addTest(.{ .root_module = url_policy_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(url_policy_tests).step);
+
+    const file_transfer_mod = localModule(b, target, optimize, "src/file_transfer.zig");
+    const file_transfer_tests_mod = localModule(b, target, optimize, "tests/file_transfer.test.zig");
+    file_transfer_tests_mod.addImport("file_transfer", file_transfer_mod);
+    const file_transfer_tests = b.addTest(.{ .root_module = file_transfer_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(file_transfer_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C

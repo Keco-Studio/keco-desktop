@@ -9,10 +9,32 @@
     "permissions": [],
     "capabilities": ["webview", "js_bridge", "open_url"],
     "bridge": {
-        "commands": [{
-            "name": "desktop.begin_google_oauth",
-            "origins": ["https://keco-studio-main.vercel.app"]
-        }]
+        "commands": [
+            {
+                "name": "desktop.begin_google_oauth",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.open_external_url",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_begin",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_chunk",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_finish",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_cancel",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            }
+        ]
     },
     "security": {
         "navigation": {
