@@ -127,7 +127,7 @@ pub fn build(b: *std.Build) void {
     app_mod.addImport("runner", runner_mod);
     app_mod.addImport("build_options", options_mod);
     if (app_config.sqlite_capability) addSqliteEngine(b, app_mod, native_sdk_path);
-    addMacosInfoPlist(b, app_mod, target, app_config);
+    addMacosInfoPlist(b, app_mod, target, app_config, product_version);
     const exe = b.addExecutable(.{
         .name = app_exe_name,
         .root_module = app_mod,
@@ -179,7 +179,7 @@ pub fn build(b: *std.Build) void {
         package_app_mod.addImport("runner", package_runner_mod);
         package_app_mod.addImport("build_options", options_mod);
         if (app_config.sqlite_capability) addSqliteEngine(b, package_app_mod, native_sdk_path);
-        addMacosInfoPlist(b, package_app_mod, target, app_config);
+        addMacosInfoPlist(b, package_app_mod, target, app_config, product_version);
         const built = b.addExecutable(.{
             .name = app_exe_name,
             .root_module = package_app_mod,
@@ -279,13 +279,11 @@ fn useLlvmWorkaround(target: std.Build.ResolvedTarget) ?bool {
     return if (target.result.cpu.arch == .x86_64) true else null;
 }
 
-/// Bare Mach-O dev executables have no bundle Info.plist. Embed launch
-/// policy plus capture usage strings so LaunchServices starts accessory
-/// apps without a transient Dock tile and macOS can present consent.
-/// Packaged apps receive the richer external plist from the package command.
-fn addMacosInfoPlist(b: *std.Build, app_mod: *std.Build.Module, target: std.Build.ResolvedTarget, config: AppManifestBuildConfig) void {
+/// Bare Mach-O dev executables have no bundle Info.plist. Embed product
+/// version, launch policy, and capture usage strings so the binary carries
+/// the same release identity as the richer external package plist.
+fn addMacosInfoPlist(b: *std.Build, app_mod: *std.Build.Module, target: std.Build.ResolvedTarget, config: AppManifestBuildConfig, product_version: []const u8) void {
     if (target.result.os.tag != .macos) return;
-    if (config.dock_visible and !config.microphone_permission and !config.system_audio_permission) return;
 
     const launch_policy = if (!config.dock_visible)
         "  <key>LSUIElement</key>\\n  <true/>\\n"
@@ -301,11 +299,11 @@ fn addMacosInfoPlist(b: *std.Build, app_mod: *std.Build.Module, target: std.Buil
     else
         "";
     const source = b.fmt(
-        \\#define NATIVE_SDK_INFO_PLIST "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" "<plist version=\"1.0\">\n<dict>\n{s}{s}{s}</dict>\n</plist>\n"
+        \\#define NATIVE_SDK_INFO_PLIST "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" "<plist version=\"1.0\">\n<dict>\n{s}{s}{s}  <key>CFBundleShortVersionString</key>\n  <string>{s}</string>\n  <key>CFBundleVersion</key>\n  <string>{s}</string>\n</dict>\n</plist>\n"
         \\__attribute__((used, section("__TEXT,__info_plist")))
         \\static const unsigned char native_sdk_info_plist[sizeof(NATIVE_SDK_INFO_PLIST) - 1] = NATIVE_SDK_INFO_PLIST;
         \\
-    , .{ launch_policy, microphone, system_audio });
+    , .{ launch_policy, microphone, system_audio, product_version, product_version });
     const generated = b.addWriteFiles().add("native_sdk_macos_info_plist.c", source);
     app_mod.addCSourceFile(.{ .file = generated, .flags = &.{} });
 }

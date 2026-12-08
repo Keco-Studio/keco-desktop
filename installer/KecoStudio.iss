@@ -1,10 +1,15 @@
 #define AppName "Keco Studio"
+#if GetEnv('KECO_DESKTOP_VERSION') == ""
+#error KECO_DESKTOP_VERSION is required
+#endif
 #define AppVersion GetEnv('KECO_DESKTOP_VERSION')
 #define SourceDir GetEnv('KECO_DESKTOP_SOURCE_DIR')
 [Setup]
 AppId={{BDE8A907-6D79-4E4D-98F3-07A564CE0A10}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\Keco Studio
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
