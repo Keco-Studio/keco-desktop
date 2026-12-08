@@ -239,6 +239,9 @@ pub fn build(b: *std.Build) void {
     const test_sdk_mod = nativeSdkModule(b, target, .Debug, native_sdk_path);
     addSqliteEngine(b, test_sdk_mod, native_sdk_path);
     if (target.result.os.tag == .macos) {
+        if (b.sysroot) |sysroot| {
+            test_sdk_mod.addFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "System/Library/Frameworks" }) });
+        }
         const flags: []const []const u8 = if (b.sysroot) |sysroot|
             &.{ "-fobjc-arc", "-fno-sanitize=builtin", "-ObjC", "-mmacosx-version-min=11.0", "-isysroot", sysroot, b.fmt("-I{s}/usr/include", .{sysroot}) }
         else

@@ -21,6 +21,7 @@ test('Native SDK tests do not link the production Objective-C host into the test
   assert.match(source, /native_sdk_mod\.addImport\("terminal_vt",\s*externalModule\(b,\s*target,\s*optimize,\s*native_sdk_path,\s*"src\/runtime\/terminal_vt_stub\.zig"\)\)/);
   assert.match(source, /const test_sdk_mod\s*=\s*nativeSdkModule\(b,\s*target,\s*\.Debug,\s*native_sdk_path\)/);
   assert.match(source, /addSqliteEngine\(b,\s*test_sdk_mod,\s*native_sdk_path\)/);
+  assert.match(source, /test_sdk_mod\.addFrameworkPath\(\.\{\s*\.cwd_relative\s*=\s*b\.pathJoin\(&\.\{\s*sysroot,\s*"System\/Library\/Frameworks"\s*\}\)/s);
   assert.match(source, /test_sdk_mod\.addCSourceFile\(\.\{\s*\.file\s*=\s*nativeSdkPath\(b,\s*native_sdk_path,\s*"src\/platform\/macos\/image_fit_test\.m"\)/s);
 });
 
