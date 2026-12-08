@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+const repoRoot = path.resolve(import.meta.dirname, '..');
+const read = (relativePath) => readFileSync(path.join(repoRoot, relativePath), 'utf8');
+
+test('Native SDK validation launches its JavaScript CLI through Node on every OS', () => {
+  const source = read('scripts/resolve-native-sdk-path.mjs');
+
+  assert.match(source, /execFileSync\(process\.execPath,\s*\[/);
+  assert.match(source, /path\.join\(sdkPath,\s*'bin',\s*'native\.js'\)/);
+});
+
+test('Native SDK tests do not link the production Objective-C host into the test runner', () => {
+  const source = read('build.zig');
+
+  assert.match(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*native_sdk_mod/s);
+  assert.doesNotMatch(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*app_mod/s);
+});
+
+test('macOS builds use supported Intel and Apple Silicon runner labels', () => {
+  const source = read('.github/workflows/release-desktop.yml');
+
+  assert.match(source, /build-macos-x64:[\s\S]*?runs-on:\s*macos-15-intel/);
+  assert.match(source, /build-macos-arm64:[\s\S]*?runs-on:\s*macos-15\s*\n/);
+  assert.doesNotMatch(source, /build-macos-arm64:[\s\S]*?runs-on:\s*macos-14\s*\n/);
+});
