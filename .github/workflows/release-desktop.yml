@@ -348,25 +348,40 @@ jobs:
           GH_TOKEN: "${{ steps.release-app-token.outputs.token }}"
         run: |
           tag="v${PRODUCT_VERSION}"
-          if gh release view "$tag" --repo Keco-Studio/keco-desktop --json isDraft > existing-release.json 2>/dev/null; then
+          mkdir existing-assets
+          if gh release view "$tag" --repo Keco-Studio/keco-desktop --json isDraft,targetCommitish,assets > existing-release.json 2>/dev/null; then
             node --input-type=module <<'NODE'
-            import { readFileSync } from 'node:fs';
-            if (!JSON.parse(readFileSync('existing-release.json', 'utf8')).isDraft) {
-              throw new Error('Existing desktop release is published and cannot be reused');
-            }
-            NODE
-            mkdir existing-assets
-            gh release download "$tag" --repo Keco-Studio/keco-desktop --dir existing-assets
-            node scripts/verify-desktop-release-metadata.mjs existing-assets existing-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
-            node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" existing-assets
-            cmp release-assets/desktop-release.json existing-assets/desktop-release.json
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { expectedArtifactNames } from './scripts/desktop-release-contract.mjs';
+          const release = JSON.parse(readFileSync('existing-release.json', 'utf8'));
+          if (!release.isDraft) {
+            throw new Error('Existing desktop release is published and cannot be reused');
+          }
+          if (release.targetCommitish !== process.env.DESKTOP_COMMIT) {
+            throw new Error('Existing desktop release target does not match DESKTOP_COMMIT');
+          }
+          const names = release.assets.map((asset) => asset.name);
+          const expected = new Set(expectedArtifactNames(process.env.PRODUCT_VERSION));
+          if (new Set(names).size !== names.length || names.some((name) => !expected.has(name))) {
+            throw new Error('Existing desktop draft contains duplicate or unexpected assets');
+          }
+          writeFileSync('existing-asset-names.txt', names.length > 0 ? `${names.join('\n')}\n` : '');
+          NODE
+            while IFS= read -r name; do
+              gh release download "$tag" --repo Keco-Studio/keco-desktop --pattern "$name" --dir existing-assets
+            done < existing-asset-names.txt
           else
             if gh api "repos/Keco-Studio/keco-desktop/git/ref/tags/${tag}" >/dev/null 2>&1; then
               echo "Tag ${tag} already exists without a reusable draft release" >&2
               exit 1
             fi
             gh release create "$tag" --repo Keco-Studio/keco-desktop --draft --target "$DESKTOP_COMMIT" --title "Keco Studio ${PRODUCT_VERSION}" --generate-notes
-            gh release upload "$tag" --repo Keco-Studio/keco-desktop release-assets/*
+            : > existing-asset-names.txt
+          fi
+          node scripts/plan-desktop-draft-assets.mjs "$PRODUCT_VERSION" release-assets existing-assets existing-asset-names.txt missing-release-assets.txt
+          mapfile -t missing_assets < missing-release-assets.txt
+          if [ "${#missing_assets[@]}" -gt 0 ]; then
+            gh release upload "$tag" --repo Keco-Studio/keco-desktop "${missing_assets[@]}"
           fi
           gh release view "$tag" --repo Keco-Studio/keco-desktop --json assets --jq '.assets[].name' > release-asset-names.txt
           node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" --names-file release-asset-names.txt

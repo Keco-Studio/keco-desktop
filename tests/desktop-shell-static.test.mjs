@@ -276,7 +276,8 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
 
   assert.match(workflow, /gh release create[^\n]*--draft/);
   assert.match(workflow, /gh release download/);
-  assert.match(workflow, /cmp .*desktop-release\.json/);
+  assert.match(workflow, /plan-desktop-draft-assets\.mjs/);
+  assert.match(workflow, /missing-release-assets\.txt/);
   assert.doesNotMatch(workflow, /--draft=false/);
   assert.doesNotMatch(workflow, /gh release edit/);
 });
