@@ -3,16 +3,54 @@
     "id":"dev.keco.studio",
     "name":"keco-studio",
     "display_name":"Keco Studio",
-    "version": "0.1.0",
+    "version": "0.0.0",
     "icons": ["assets/icon.png"],
     "platforms": ["macos", "windows"],
-    "permissions": [],
-    "capabilities": ["webview", "js_bridge", "open_url"],
+    "permissions": ["credentials"],
+    "capabilities": ["webview", "js_bridge", "open_url", "credentials"],
     "bridge": {
-        "commands": [{
-            "name": "desktop.begin_google_oauth",
-            "origins": ["https://keco-studio-main.vercel.app"]
-        }]
+        "commands": [
+            {
+                "name": "desktop.get_runtime_info",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.begin_google_oauth",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.open_external_url",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_begin",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_chunk",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_finish",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.save_file_cancel",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.ai_credentials_status",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.ai_credentials_set",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.ai_credentials_delete",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            }
+        ]
     },
     "security": {
         "navigation": {

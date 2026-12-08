@@ -6,16 +6,76 @@ import test from 'node:test';
 const desktopRoot = path.resolve(import.meta.dirname, '..');
 const read = (relativePath) => readFileSync(path.join(desktopRoot, relativePath), 'utf8');
 
-test('desktop manifest has one narrow remote WebView and OAuth bridge surface', () => {
+test('desktop runtime protocol declares only implemented origin-scoped capabilities', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const protocol = JSON.parse(read('desktop-protocol.json'));
+
+  assert.deepEqual(protocol, {
+    schemaVersion: 1,
+    protocolVersion: 2,
+    capabilities: [
+      'desktop.begin_google_oauth',
+      'desktop.open_external_url',
+      'desktop.save_file.v1',
+    ],
+  });
+  assert.deepEqual(
+    manifest.bridge.commands.find(({ name }) => name === 'desktop.get_runtime_info'),
+    { name: 'desktop.get_runtime_info', origins: ['https://keco-studio-main.vercel.app'] },
+  );
+
+  const capabilityCommands = {
+    'desktop.begin_google_oauth': ['desktop.begin_google_oauth'],
+    'desktop.open_external_url': ['desktop.open_external_url'],
+    'desktop.save_file.v1': [
+      'desktop.save_file_begin',
+      'desktop.save_file_chunk',
+      'desktop.save_file_finish',
+      'desktop.save_file_cancel',
+    ],
+  };
+  for (const capability of protocol.capabilities) {
+    for (const name of capabilityCommands[capability] ?? []) {
+      assert.deepEqual(manifest.bridge.commands.find((command) => command.name === name), {
+        name,
+        origins: ['https://keco-studio-main.vercel.app'],
+      });
+    }
+    assert.ok(capabilityCommands[capability], `No manifest command mapping for ${capability}`);
+  }
+});
+
+test('desktop manifest has one narrow remote WebView and origin-scoped bridge surface', () => {
   const manifest = JSON.parse(read('app.json'));
 
   assert.deepEqual(manifest.platforms, ['macos', 'windows']);
-  assert.deepEqual(manifest.permissions, []);
-  assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url']);
-  assert.deepEqual(manifest.bridge.commands, [{
-    name: 'desktop.begin_google_oauth',
-    origins: ['https://keco-studio-main.vercel.app'],
-  }]);
+  assert.deepEqual(manifest.permissions, ['credentials']);
+  assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url', 'credentials']);
+  assert.deepEqual(manifest.bridge.commands, [
+    {
+      name: 'desktop.get_runtime_info',
+      origins: ['https://keco-studio-main.vercel.app'],
+    },
+    {
+      name: 'desktop.begin_google_oauth',
+      origins: ['https://keco-studio-main.vercel.app'],
+    },
+    {
+      name: 'desktop.open_external_url',
+      origins: ['https://keco-studio-main.vercel.app'],
+    },
+    ...[
+      'desktop.save_file_begin',
+      'desktop.save_file_chunk',
+      'desktop.save_file_finish',
+      'desktop.save_file_cancel',
+    ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
+    ...[
+      'desktop.ai_credentials_status',
+      'desktop.ai_credentials_set',
+      'desktop.ai_credentials_delete',
+    ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
+  ]);
   assert.deepEqual(manifest.security.navigation.allowed_origins, ['https://keco-studio-main.vercel.app']);
   assert.deepEqual(manifest.security.navigation.external_links, {
     action: 'open_system_browser',
@@ -24,6 +84,37 @@ test('desktop manifest has one narrow remote WebView and OAuth bridge surface', 
   assert.deepEqual(manifest.windows, [{
     label: 'main', title: 'Keco Studio', width: 1280, height: 800, restore_state: true,
   }]);
+});
+
+test('AI credentials use a fixed write-only origin-scoped bridge', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const source = read('src/main.zig');
+  const runnerSource = read('src/runner.zig');
+  const credentialSource = read('src/ai_credentials.zig');
+  const names = [
+    'desktop.ai_credentials_status',
+    'desktop.ai_credentials_set',
+    'desktop.ai_credentials_delete',
+  ];
+
+  for (const name of names) {
+    assert.deepEqual(manifest.bridge.commands.find((command) => command.name === name), {
+      name,
+      origins: ['https://keco-studio-main.vercel.app'],
+    });
+    assert.match(source, new RegExp(name.replaceAll('.', '\\.')));
+  }
+  assert.equal(manifest.bridge.commands.some(({ name }) => /credentials_get|credential_read/.test(name)), false);
+  assert.match(credentialSource, /ai-provider\.openai\.api-key/);
+  assert.match(credentialSource, /ai-provider\.anthropic\.api-key/);
+  assert.match(credentialSource, /ai-provider\.keco\.api-token/);
+  assert.doesNotMatch(source, /desktop\.ai_credentials_get|desktop\.ai_credential_read/);
+  assert.doesNotMatch(source, /native-sdk\.credentials\.(?:get|set|delete)/);
+  assert.doesNotMatch(source, /\.builtin_bridge\s*=/);
+  assert.doesNotMatch(source, /\.js_window_api\s*=\s*true/);
+  assert.match(runnerSource, /builtin_bridge:\s*native_sdk\.BridgePolicy\s*=\s*\.\{\}/);
+  assert.match(runnerSource, /js_window_api:\s*bool\s*=\s*false/);
+  assert.doesNotMatch(source, /std\.debug\.print/);
 });
 
 test('desktop shell opens the fixed production URL with one narrow OAuth bridge command', () => {
@@ -40,6 +131,58 @@ test('desktop shell opens the fixed production URL with one narrow OAuth bridge 
   assert.match(read('src/oauth.zig'), /select\.concurrent\(\.deadline, exchangeDeadlineTask, \.\{io\}\);/);
   assert.doesNotMatch(source, /native_sdk\.bridge\.Handler/);
   assert.doesNotMatch(source, /window\.zero|frontend\/|productionSource|std\.debug\.print/);
+});
+
+test('desktop external links use one origin-scoped command without widening navigation', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const source = read('src/main.zig');
+  const policy = read('src/url_policy.zig');
+
+  assert.deepEqual(manifest.bridge.commands.find(({ name }) => name === 'desktop.open_external_url'), {
+    name: 'desktop.open_external_url',
+    origins: ['https://keco-studio-main.vercel.app'],
+  });
+  assert.match(source, /desktop\.open_external_url/);
+  assert.match(source, /showMessageDialog/);
+  assert.match(policy, /checkout\.stripe\.com/);
+  assert.match(policy, /sales@keco\.studio/);
+  assert.match(policy, /keco-studio-main\.vercel\.app/);
+  assert.match(policy, /lulrcirmwwvvnupmwqcq\.supabase\.co/);
+  assert.doesNotMatch(JSON.stringify(manifest.security.navigation), /"\*"/);
+});
+
+test('desktop file saves are origin scoped and enforce bounded sequential transfer', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const source = read('src/main.zig');
+  const transfer = read('src/file_transfer.zig');
+  const saveCommands = [
+    'desktop.save_file_begin',
+    'desktop.save_file_chunk',
+    'desktop.save_file_finish',
+    'desktop.save_file_cancel',
+  ];
+
+  for (const name of saveCommands) {
+    assert.deepEqual(manifest.bridge.commands.find((command) => command.name === name), {
+      name,
+      origins: ['https://keco-studio-main.vercel.app'],
+    });
+    assert.match(source, new RegExp(name.replaceAll('.', '\\.')));
+  }
+  assert.match(transfer, /64 \* 1024 \* 1024/);
+  assert.match(transfer, /256 \* 1024/);
+  assert.match(transfer, /writePositionalAll/);
+  assert.match(transfer, /createFileAtomic/);
+  assert.match(transfer, /\.sync\(self\.io\)/);
+  assert.match(transfer, /\.replace\(self\.io\)/);
+});
+
+test('desktop save handlers roll back observable begin and chunk failures', () => {
+  const source = read('src/main.zig');
+
+  assert.match(source, /if \(self\.transfers\.hasActiveTransfer\(\)\) return error\.TransferBusy;[\s\S]*showSaveDialog/);
+  assert.match(source, /responder\.success\(invocation\.request\.id, response\) catch \|err\| \{[\s\S]*self\.transfers\.abortActive\(\);[\s\S]*return err;/);
+  assert.match(source, /parseFromSlice\(Request,[\s\S]*\) catch \{[\s\S]*self\.transfers\.abortActive\(\);[\s\S]*return error\.InvalidPayload;/);
 });
 
 test('desktop OAuth preserves a worker failure category for runtime diagnostics', () => {
@@ -75,11 +218,97 @@ test('desktop release workflow is owned at the repository root', () => {
   const workflow = read('.github/workflows/release-desktop.yml');
   const build = read('build.zig');
 
-  assert.doesNotMatch(workflow, /desktop\//);
+  assert.doesNotMatch(workflow, /(?:^|[\s"'])desktop\//);
   assert.match(workflow, /zig build -Dtarget=x86_64-windows-gnu -Dplatform=windows -Doptimize=ReleaseFast/);
   assert.match(workflow, /zig build -Dtarget=x86_64-macos -Dplatform=macos -Doptimize=ReleaseFast/);
   assert.match(workflow, /zig build -Dtarget=aarch64-macos -Dplatform=macos -Doptimize=ReleaseFast/);
   assert.match(workflow, /hdiutil detach -quiet -force "\$mount_point" \|\| true/);
   assert.equal((build.match(/\.win32_manifest = nativeSdkPath\(b, native_sdk_path, "assets\/native-sdk\.manifest"\);/g) ?? []).length, 2);
   assert.match(workflow, /-Dsupabase-anon-key="\$\{\{ secrets\.NEXT_PUBLIC_SUPABASE_ANON_KEY \}\}"/);
+  assert.equal((workflow.match(/zig build test /g) ?? []).length, 3);
+});
+
+test('desktop release workflow only creates authenticated idempotent drafts', () => {
+  const workflow = read('.github/workflows/release-desktop.yml');
+  const requiredInputs = [
+    'product_version',
+    'web_commit',
+    'desktop_commit',
+    'desktop_protocol_version',
+    'release_id',
+    'publish_mode',
+  ];
+
+  for (const input of requiredInputs) {
+    assert.match(workflow, new RegExp(`^      ${input}:\\n(?:        .+\\n)*        required: true$`, 'm'));
+  }
+  assert.doesNotMatch(workflow, /^      version:/m);
+  assert.match(workflow, /PUBLISH_MODE.*draft/);
+  assert.match(workflow, /parseReleaseInputs/);
+  assert.match(workflow, /ref: "?\$\{\{ inputs\.desktop_commit \}\}"?/);
+  assert.match(workflow, /git merge-base --is-ancestor "\$DESKTOP_COMMIT" origin\/main/);
+  assert.match(workflow, /desktop-protocol\.json/);
+  assert.match(workflow, /DESKTOP_PROTOCOL_VERSION/);
+
+  assert.match(workflow, /actions\/create-github-app-token@v2/);
+  assert.match(workflow, /vars\.KECO_RELEASE_APP_ID/);
+  assert.match(workflow, /secrets\.KECO_RELEASE_APP_PRIVATE_KEY/);
+  assert.match(workflow, /Keco-Studio\/keco-studio/);
+  assert.match(workflow, /product-release\.json/);
+  assert.match(workflow, /reserved/);
+  assert.match(workflow, /desktop_ready/);
+
+  assert.match(workflow, /RUNNER_TEMP|runner\.temp/);
+  assert.doesNotMatch(workflow, /create-release-manifest\.mjs[^\n]* app\.json/);
+  assert.equal((workflow.match(/-Dproduct-version=/g) ?? []).length, 6);
+  assert.equal((workflow.match(/-Dweb-commit=/g) ?? []).length, 6);
+  assert.equal((workflow.match(/-Drelease-id=/g) ?? []).length, 6);
+  assert.equal((workflow.match(/verify-packaged-version\.mjs/g) ?? []).length, 3);
+  assert.match(workflow, /create-desktop-release-metadata\.mjs/);
+  assert.match(workflow, /verify-desktop-release-metadata\.mjs/);
+  assert.match(workflow, /assert-release-assets\.mjs/);
+
+  assert.match(workflow, /gh release create[^\n]*--draft/);
+  assert.match(workflow, /gh release download/);
+  assert.match(workflow, /cmp .*desktop-release\.json/);
+  assert.doesNotMatch(workflow, /--draft=false/);
+  assert.doesNotMatch(workflow, /gh release edit/);
+});
+
+test('desktop workflow dry runs upload verified artifacts without touching releases', () => {
+  const workflow = read('.github/workflows/release-desktop.yml');
+
+  assert.match(workflow, /^      dry_run:\n(?:        .+\n)*        type: boolean$/m);
+  assert.match(workflow, /dry_run:[\s\S]*default: false/);
+  assert.match(workflow, /name: Verify desktop commit belongs to main\n        if: \$\{\{ !inputs\.dry_run \}\}/);
+  assert.match(workflow, /name: Validate Studio release reservation\n        if: \$\{\{ !inputs\.dry_run \}\}/);
+  assert.match(workflow, /name: Upload dry-run release artifacts\n        if: \$\{\{ inputs\.dry_run \}\}/);
+  assert.match(workflow, /name: desktop-release-dry-run/);
+  assert.match(workflow, /path: release-assets\/\*/);
+  assert.match(workflow, /name: Create or reuse exact draft release\n        if: \$\{\{ !inputs\.dry_run \}\}/);
+});
+
+test('Windows installer creates Start Menu and desktop shortcuts with the Keco icon', () => {
+  const installer = read('installer/KecoStudio.iss');
+  const shortcutContract = /Filename: "\{app\}\\bin\\keco-studio\.exe"; WorkingDir: "\{app\}\\bin"; IconFilename: "\{app\}\\app-icon\.ico"/g;
+
+  assert.match(installer, /Name: "\{autoprograms\}\\Keco Studio"/);
+  assert.match(installer, /Name: "\{autodesktop\}\\Keco Studio"/);
+  assert.equal((installer.match(shortcutContract) ?? []).length, 2);
+});
+
+test('tracked manifests use development versions and packaging uses the release input', () => {
+  const packageJson = JSON.parse(read('package.json'));
+  const packageLock = JSON.parse(read('package-lock.json'));
+  const manifest = JSON.parse(read('app.json'));
+  const build = read('build.zig');
+
+  assert.equal(packageJson.version, '0.0.0-development');
+  assert.equal(packageLock.version, '0.0.0-development');
+  assert.equal(packageLock.packages[''].version, '0.0.0-development');
+  assert.equal(manifest.version, '0.0.0');
+  assert.doesNotMatch(build, /0\.1\.0/);
+  assert.match(build, /const product_version =/);
+  assert.match(build, /options\.addOption\(\[\]const u8, "product_version", product_version\)/);
+  assert.match(build, /b\.fmt\("zig-out\/package\/\{s\}-\{s\}-\{s\}-\{s\}\{s\}"[\s\S]*product_version/);
 });

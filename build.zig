@@ -56,6 +56,13 @@ pub fn build(b: *std.Build) void {
     const cef_auto_install_override = b.option(bool, "cef-auto-install", "Override app.zon CEF auto-install setting");
     const package_target = b.option(PackageTarget, "package-target", "Package target: macos, windows, linux") orelse .macos;
     const native_sdk_path = b.option([]const u8, "native-sdk-path", "Path to the Native SDK framework checkout") orelse default_native_sdk_path;
+    const product_version = b.option([]const u8, "product-version", "Product SemVer") orelse "0.0.0";
+    const parsed_product_version = std.SemanticVersion.parse(product_version) catch {
+        @panic("-Dproduct-version must be stable SemVer without a leading v");
+    };
+    if (parsed_product_version.pre != null or parsed_product_version.build != null) {
+        @panic("-Dproduct-version must be stable SemVer without prerelease or build metadata");
+    }
     const package_optimize_name = @tagName(package_optimize);
     const selected_platform: PlatformOption = switch (platform_option) {
         .auto => if (target.result.os.tag == .macos) .macos else if (target.result.os.tag == .linux) .linux else if (target.result.os.tag == .windows) .windows else .@"null",
@@ -102,6 +109,9 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "js_bridge", js_bridge_enabled);
     options.addOption(bool, "web_layer", web_layer);
     options.addOption([]const u8, "supabase_anon_key", b.option([]const u8, "supabase-anon-key", "Public Supabase anon key for desktop PKCE exchange") orelse "");
+    options.addOption([]const u8, "product_version", product_version);
+    options.addOption([]const u8, "web_commit", b.option([]const u8, "web-commit", "Keco Studio web commit") orelse "development");
+    options.addOption([]const u8, "release_id", b.option([]const u8, "release-id", "Unified release correlation ID") orelse "development");
     const options_mod = options.createModule();
 
     const runner_mod = localModule(b, target, optimize, "src/runner.zig");
@@ -117,7 +127,7 @@ pub fn build(b: *std.Build) void {
     app_mod.addImport("runner", runner_mod);
     app_mod.addImport("build_options", options_mod);
     if (app_config.sqlite_capability) addSqliteEngine(b, app_mod, native_sdk_path);
-    addMacosInfoPlist(b, app_mod, target, app_config);
+    addMacosInfoPlist(b, app_mod, target, app_config, product_version);
     const exe = b.addExecutable(.{
         .name = app_exe_name,
         .root_module = app_mod,
@@ -169,7 +179,7 @@ pub fn build(b: *std.Build) void {
         package_app_mod.addImport("runner", package_runner_mod);
         package_app_mod.addImport("build_options", options_mod);
         if (app_config.sqlite_capability) addSqliteEngine(b, package_app_mod, native_sdk_path);
-        addMacosInfoPlist(b, package_app_mod, target, app_config);
+        addMacosInfoPlist(b, package_app_mod, target, app_config, product_version);
         const built = b.addExecutable(.{
             .name = app_exe_name,
             .root_module = package_app_mod,
@@ -199,7 +209,7 @@ pub fn build(b: *std.Build) void {
         "--optimize",
         package_optimize_name,
         "--output",
-        b.fmt("zig-out/package/{s}-0.1.0-{s}-{s}{s}", .{ app_exe_name, @tagName(package_target), package_optimize_name, packageSuffix(package_target) }),
+        b.fmt("zig-out/package/{s}-{s}-{s}-{s}{s}", .{ app_exe_name, product_version, @tagName(package_target), package_optimize_name, packageSuffix(package_target) }),
         "--binary",
     });
     // The CLI resolves SDK-owned package inputs (the vendored WebView2
@@ -231,6 +241,30 @@ pub fn build(b: *std.Build) void {
     oauth_tests_mod.addImport("oauth", oauth_mod);
     const oauth_tests = b.addTest(.{ .root_module = oauth_tests_mod });
     test_step.dependOn(&b.addRunArtifact(oauth_tests).step);
+
+    const url_policy_mod = localModule(b, target, optimize, "src/url_policy.zig");
+    const url_policy_tests_mod = localModule(b, target, optimize, "tests/url_policy.test.zig");
+    url_policy_tests_mod.addImport("url_policy", url_policy_mod);
+    const url_policy_tests = b.addTest(.{ .root_module = url_policy_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(url_policy_tests).step);
+
+    const file_transfer_mod = localModule(b, target, optimize, "src/file_transfer.zig");
+    const file_transfer_tests_mod = localModule(b, target, optimize, "tests/file_transfer.test.zig");
+    file_transfer_tests_mod.addImport("file_transfer", file_transfer_mod);
+    const file_transfer_tests = b.addTest(.{ .root_module = file_transfer_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(file_transfer_tests).step);
+
+    const ai_credentials_mod = localModule(b, target, optimize, "src/ai_credentials.zig");
+    const ai_credentials_tests_mod = localModule(b, target, optimize, "tests/ai_credentials.test.zig");
+    ai_credentials_tests_mod.addImport("ai_credentials", ai_credentials_mod);
+    const ai_credentials_tests = b.addTest(.{ .root_module = ai_credentials_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(ai_credentials_tests).step);
+
+    const runtime_info_mod = localModule(b, target, optimize, "src/runtime_info.zig");
+    const runtime_info_tests_mod = localModule(b, target, optimize, "tests/runtime_info.test.zig");
+    runtime_info_tests_mod.addImport("runtime_info", runtime_info_mod);
+    const runtime_info_tests = b.addTest(.{ .root_module = runtime_info_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(runtime_info_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C
@@ -245,13 +279,11 @@ fn useLlvmWorkaround(target: std.Build.ResolvedTarget) ?bool {
     return if (target.result.cpu.arch == .x86_64) true else null;
 }
 
-/// Bare Mach-O dev executables have no bundle Info.plist. Embed launch
-/// policy plus capture usage strings so LaunchServices starts accessory
-/// apps without a transient Dock tile and macOS can present consent.
-/// Packaged apps receive the richer external plist from the package command.
-fn addMacosInfoPlist(b: *std.Build, app_mod: *std.Build.Module, target: std.Build.ResolvedTarget, config: AppManifestBuildConfig) void {
+/// Bare Mach-O dev executables have no bundle Info.plist. Embed product
+/// version, launch policy, and capture usage strings so the binary carries
+/// the same release identity as the richer external package plist.
+fn addMacosInfoPlist(b: *std.Build, app_mod: *std.Build.Module, target: std.Build.ResolvedTarget, config: AppManifestBuildConfig, product_version: []const u8) void {
     if (target.result.os.tag != .macos) return;
-    if (config.dock_visible and !config.microphone_permission and !config.system_audio_permission) return;
 
     const launch_policy = if (!config.dock_visible)
         "  <key>LSUIElement</key>\\n  <true/>\\n"
@@ -267,11 +299,11 @@ fn addMacosInfoPlist(b: *std.Build, app_mod: *std.Build.Module, target: std.Buil
     else
         "";
     const source = b.fmt(
-        \\#define NATIVE_SDK_INFO_PLIST "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" "<plist version=\"1.0\">\n<dict>\n{s}{s}{s}</dict>\n</plist>\n"
+        \\#define NATIVE_SDK_INFO_PLIST "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" "<plist version=\"1.0\">\n<dict>\n{s}{s}{s}  <key>CFBundleShortVersionString</key>\n  <string>{s}</string>\n  <key>CFBundleVersion</key>\n  <string>{s}</string>\n</dict>\n</plist>\n"
         \\__attribute__((used, section("__TEXT,__info_plist")))
         \\static const unsigned char native_sdk_info_plist[sizeof(NATIVE_SDK_INFO_PLIST) - 1] = NATIVE_SDK_INFO_PLIST;
         \\
-    , .{ launch_policy, microphone, system_audio });
+    , .{ launch_policy, microphone, system_audio, product_version, product_version });
     const generated = b.addWriteFiles().add("native_sdk_macos_info_plist.c", source);
     app_mod.addCSourceFile(.{ .file = generated, .flags = &.{} });
 }
