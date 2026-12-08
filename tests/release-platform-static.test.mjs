@@ -13,16 +13,13 @@ test('Native SDK validation launches its JavaScript CLI through Node on every OS
   assert.match(source, /path\.join\(sdkPath,\s*'bin',\s*'native\.js'\)/);
 });
 
-test('Native SDK tests do not link the production Objective-C host into the test runner', () => {
+test('desktop release tests run app-owned suites without importing the Native SDK test root', () => {
   const source = read('build.zig');
 
-  assert.match(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*test_sdk_mod/s);
-  assert.doesNotMatch(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*app_mod/s);
-  assert.match(source, /native_sdk_mod\.addImport\("terminal_vt",\s*externalModule\(b,\s*target,\s*optimize,\s*native_sdk_path,\s*"src\/runtime\/terminal_vt_stub\.zig"\)\)/);
-  assert.match(source, /const test_sdk_mod\s*=\s*nativeSdkModule\(b,\s*target,\s*\.Debug,\s*native_sdk_path\)/);
-  assert.match(source, /addSqliteEngine\(b,\s*test_sdk_mod,\s*native_sdk_path\)/);
-  assert.match(source, /test_sdk_mod\.addFrameworkPath\(\.\{\s*\.cwd_relative\s*=\s*b\.pathJoin\(&\.\{\s*sysroot,\s*"System\/Library\/Frameworks"\s*\}\)/s);
-  assert.match(source, /test_sdk_mod\.addCSourceFile\(\.\{\s*\.file\s*=\s*nativeSdkPath\(b,\s*native_sdk_path,\s*"src\/platform\/macos\/image_fit_test\.m"\)/s);
+  assert.match(source, /const test_step\s*=\s*b\.step\("test",\s*"Run tests"\)/);
+  assert.doesNotMatch(source, /b\.addTest\(\.\{\s*\.root_module\s*=\s*(?:native_sdk_mod|test_sdk_mod)/s);
+  assert.match(source, /const oauth_tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*oauth_tests_mod/s);
+  assert.match(source, /const url_policy_tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*url_policy_tests_mod/s);
 });
 
 test('Windows OAuth deadline socket tests avoid the Zig 0.16 cancellation panic', () => {

@@ -232,30 +232,10 @@ pub fn build(b: *std.Build) void {
     const package_step = b.step("package", "Create a local package artifact");
     package_step.dependOn(&package.step);
 
-    // Native SDK tests exercise Debug-only runtime state, so keep their
-    // module in Debug even when the release workflow asks the app to build
-    // in ReleaseSafe. The separate root also avoids linking the application's
-    // Objective-C host into Zig's test executable.
-    const test_sdk_mod = nativeSdkModule(b, target, .Debug, native_sdk_path);
-    addSqliteEngine(b, test_sdk_mod, native_sdk_path);
-    if (target.result.os.tag == .macos) {
-        if (b.sysroot) |sysroot| {
-            test_sdk_mod.addFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "System/Library/Frameworks" }) });
-        }
-        const flags: []const []const u8 = if (b.sysroot) |sysroot|
-            &.{ "-fobjc-arc", "-fno-sanitize=builtin", "-ObjC", "-mmacosx-version-min=11.0", "-isysroot", sysroot, b.fmt("-I{s}/usr/include", .{sysroot}) }
-        else
-            &.{ "-fobjc-arc", "-fno-sanitize=builtin", "-ObjC", "-mmacosx-version-min=11.0" };
-        test_sdk_mod.addCSourceFile(.{
-            .file = nativeSdkPath(b, native_sdk_path, "src/platform/macos/image_fit_test.m"),
-            .flags = flags,
-        });
-        test_sdk_mod.linkFramework("Foundation", .{});
-        test_sdk_mod.linkFramework("ImageIO", .{});
-    }
-    const tests = b.addTest(.{ .root_module = test_sdk_mod });
+    // This target runs Keco Desktop's own unit suites below. The Native SDK
+    // owns its framework test graph; importing its test root here would also
+    // pull framework-only platform helpers into every app release build.
     const test_step = b.step("test", "Run tests");
-    test_step.dependOn(&b.addRunArtifact(tests).step);
 
     const oauth_mod = localModule(b, target, optimize, "src/oauth.zig");
     const oauth_tests_mod = localModule(b, target, optimize, "tests/oauth.test.zig");
