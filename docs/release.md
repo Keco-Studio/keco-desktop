@@ -18,6 +18,18 @@ Do not add a service-role key or any database credentials to this repository.
 
 ## Release workflow
 
+`desktop-protocol.json` is the machine-readable native compatibility contract.
+Protocol version `2` declares `desktop.begin_google_oauth`,
+`desktop.open_external_url`, and `desktop.save_file.v1`. The save capability is
+implemented by begin, chunk, finish, and cancel bridge commands. A web change
+that requires a new capability must wait until a backward-compatible desktop
+implementation and contract are present on `keco-desktop/main`.
+
+`desktop.get_runtime_info` returns the compiled product version, protocol,
+platform, architecture, and capabilities. Release builds must supply the
+reserved product version, exact web commit, and release correlation ID as Zig
+build options. Development builds use explicit placeholder values.
+
 Run `Release Desktop Apps` manually with a version without a leading `v` only
 after the platform and installed-app acceptance gates below pass. The 0.1.8
 workflow builds
