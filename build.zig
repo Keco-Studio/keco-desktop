@@ -249,7 +249,6 @@ pub fn build(b: *std.Build) void {
         });
         test_sdk_mod.linkFramework("Foundation", .{});
         test_sdk_mod.linkFramework("ImageIO", .{});
-        test_sdk_mod.linkSystemLibrary("objc", .{});
     }
     const tests = b.addTest(.{ .root_module = test_sdk_mod });
     const test_step = b.step("test", "Run tests");
