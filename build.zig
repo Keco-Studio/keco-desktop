@@ -232,11 +232,12 @@ pub fn build(b: *std.Build) void {
     const package_step = b.step("package", "Create a local package artifact");
     package_step.dependOn(&package.step);
 
-    // Native SDK tests do not need to link the application's Objective-C
-    // host. Keeping this test root separate avoids unresolved updater C API
-    // exports in Zig's test executable while the app executable below still
-    // links and validates the real macOS host.
-    const tests = b.addTest(.{ .root_module = native_sdk_mod });
+    // Native SDK tests exercise Debug-only runtime state, so keep their
+    // module in Debug even when the release workflow asks the app to build
+    // in ReleaseSafe. The separate root also avoids linking the application's
+    // Objective-C host into Zig's test executable.
+    const test_sdk_mod = nativeSdkModule(b, target, .Debug, native_sdk_path);
+    const tests = b.addTest(.{ .root_module = test_sdk_mod });
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
 

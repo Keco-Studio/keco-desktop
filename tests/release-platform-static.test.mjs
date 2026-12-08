@@ -16,9 +16,10 @@ test('Native SDK validation launches its JavaScript CLI through Node on every OS
 test('Native SDK tests do not link the production Objective-C host into the test runner', () => {
   const source = read('build.zig');
 
-  assert.match(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*native_sdk_mod/s);
+  assert.match(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*test_sdk_mod/s);
   assert.doesNotMatch(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*app_mod/s);
   assert.match(source, /native_sdk_mod\.addImport\("terminal_vt",\s*externalModule\(b,\s*target,\s*optimize,\s*native_sdk_path,\s*"src\/runtime\/terminal_vt_stub\.zig"\)\)/);
+  assert.match(source, /const test_sdk_mod\s*=\s*nativeSdkModule\(b,\s*target,\s*\.Debug,\s*native_sdk_path\)/);
 });
 
 test('static workflow checks normalize Windows checkout line endings', () => {
