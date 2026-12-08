@@ -1,4 +1,6 @@
 const std = @import("std");
+const builtin = @import("builtin");
+const build_options = @import("build_options");
 const runner = @import("runner");
 const native_sdk = @import("native_sdk");
 const oauth = @import("oauth.zig");
@@ -6,6 +8,7 @@ const config = @import("config.zig");
 const url_policy = @import("url_policy.zig");
 const file_transfer = @import("file_transfer.zig");
 const ai_credentials = @import("ai_credentials.zig");
+const runtime_info = @import("runtime_info.zig");
 
 pub const panic = std.debug.FullPanic(native_sdk.debug.capturePanic);
 
@@ -19,7 +22,7 @@ const App = struct {
     handoff_len: usize = 0,
     transfers: file_transfer.TransferManager,
     credentials: ai_credentials.Manager = .{},
-    bridge_handlers: [9]native_sdk.bridge.AsyncHandler = undefined,
+    bridge_handlers: [10]native_sdk.bridge.AsyncHandler = undefined,
 
     fn app(self: *@This()) native_sdk.App {
         return .{
@@ -42,6 +45,11 @@ const App = struct {
 
     fn bridge(self: *App) native_sdk.BridgeDispatcher {
         self.bridge_handlers = .{
+            .{
+                .name = "desktop.get_runtime_info",
+                .context = self,
+                .invoke_fn = getRuntimeInfo,
+            },
             .{
                 .name = "desktop.begin_google_oauth",
                 .context = self,
@@ -92,6 +100,15 @@ const App = struct {
             .policy = .{ .enabled = true, .commands = &bridge_policies },
             .async_registry = .{ .handlers = &self.bridge_handlers },
         };
+    }
+
+    fn getRuntimeInfo(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        _ = context;
+        if (!std.mem.eql(u8, invocation.request.payload, "{}")) return error.InvalidPayload;
+        var output: [512]u8 = undefined;
+        const response = runtime_info.init(build_options.product_version, build_options.platform, builtin.cpu.arch);
+        const json = try runtime_info.serialize(response, &output);
+        try responder.success(invocation.request.id, json);
     }
 
     fn beginGoogleOAuth(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
@@ -603,6 +620,10 @@ const OAuthWorker = struct {
 const allowed_origins = [_][]const u8{"https://keco-studio-main.vercel.app"};
 const allowed_authorization_urls = [_][]const u8{"https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/authorize*"};
 const bridge_policies = [_]native_sdk.BridgeCommandPolicy{
+    .{
+        .name = "desktop.get_runtime_info",
+        .origins = &allowed_origins,
+    },
     .{
         .name = "desktop.begin_google_oauth",
         .origins = &allowed_origins,

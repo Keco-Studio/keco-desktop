@@ -6,6 +6,45 @@ import test from 'node:test';
 const desktopRoot = path.resolve(import.meta.dirname, '..');
 const read = (relativePath) => readFileSync(path.join(desktopRoot, relativePath), 'utf8');
 
+test('desktop runtime protocol declares only implemented origin-scoped capabilities', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const protocol = JSON.parse(read('desktop-protocol.json'));
+
+  assert.deepEqual(protocol, {
+    schemaVersion: 1,
+    protocolVersion: 2,
+    capabilities: [
+      'desktop.begin_google_oauth',
+      'desktop.open_external_url',
+      'desktop.save_file.v1',
+    ],
+  });
+  assert.deepEqual(
+    manifest.bridge.commands.find(({ name }) => name === 'desktop.get_runtime_info'),
+    { name: 'desktop.get_runtime_info', origins: ['https://keco-studio-main.vercel.app'] },
+  );
+
+  const capabilityCommands = {
+    'desktop.begin_google_oauth': ['desktop.begin_google_oauth'],
+    'desktop.open_external_url': ['desktop.open_external_url'],
+    'desktop.save_file.v1': [
+      'desktop.save_file_begin',
+      'desktop.save_file_chunk',
+      'desktop.save_file_finish',
+      'desktop.save_file_cancel',
+    ],
+  };
+  for (const capability of protocol.capabilities) {
+    for (const name of capabilityCommands[capability] ?? []) {
+      assert.deepEqual(manifest.bridge.commands.find((command) => command.name === name), {
+        name,
+        origins: ['https://keco-studio-main.vercel.app'],
+      });
+    }
+    assert.ok(capabilityCommands[capability], `No manifest command mapping for ${capability}`);
+  }
+});
+
 test('desktop manifest has one narrow remote WebView and origin-scoped bridge surface', () => {
   const manifest = JSON.parse(read('app.json'));
 
@@ -13,6 +52,10 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
   assert.deepEqual(manifest.permissions, ['credentials']);
   assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url', 'credentials']);
   assert.deepEqual(manifest.bridge.commands, [
+    {
+      name: 'desktop.get_runtime_info',
+      origins: ['https://keco-studio-main.vercel.app'],
+    },
     {
       name: 'desktop.begin_google_oauth',
       origins: ['https://keco-studio-main.vercel.app'],

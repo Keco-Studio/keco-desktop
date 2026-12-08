@@ -11,6 +11,10 @@
     "bridge": {
         "commands": [
             {
+                "name": "desktop.get_runtime_info",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
                 "name": "desktop.begin_google_oauth",
                 "origins": ["https://keco-studio-main.vercel.app"]
             },

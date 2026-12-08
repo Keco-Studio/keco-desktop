@@ -102,6 +102,9 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "js_bridge", js_bridge_enabled);
     options.addOption(bool, "web_layer", web_layer);
     options.addOption([]const u8, "supabase_anon_key", b.option([]const u8, "supabase-anon-key", "Public Supabase anon key for desktop PKCE exchange") orelse "");
+    options.addOption([]const u8, "product_version", b.option([]const u8, "product-version", "Product SemVer") orelse "0.0.0");
+    options.addOption([]const u8, "web_commit", b.option([]const u8, "web-commit", "Keco Studio web commit") orelse "development");
+    options.addOption([]const u8, "release_id", b.option([]const u8, "release-id", "Unified release correlation ID") orelse "development");
     const options_mod = options.createModule();
 
     const runner_mod = localModule(b, target, optimize, "src/runner.zig");
@@ -249,6 +252,12 @@ pub fn build(b: *std.Build) void {
     ai_credentials_tests_mod.addImport("ai_credentials", ai_credentials_mod);
     const ai_credentials_tests = b.addTest(.{ .root_module = ai_credentials_tests_mod });
     test_step.dependOn(&b.addRunArtifact(ai_credentials_tests).step);
+
+    const runtime_info_mod = localModule(b, target, optimize, "src/runtime_info.zig");
+    const runtime_info_tests_mod = localModule(b, target, optimize, "tests/runtime_info.test.zig");
+    runtime_info_tests_mod.addImport("runtime_info", runtime_info_mod);
+    const runtime_info_tests = b.addTest(.{ .root_module = runtime_info_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(runtime_info_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C
