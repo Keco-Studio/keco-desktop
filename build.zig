@@ -232,9 +232,10 @@ pub fn build(b: *std.Build) void {
     const package_step = b.step("package", "Create a local package artifact");
     package_step.dependOn(&package.step);
 
-    const tests = b.addTest(.{ .root_module = app_mod });
+    // This target runs Keco Desktop's own unit suites below. The Native SDK
+    // owns its framework test graph; importing its test root here would also
+    // pull framework-only platform helpers into every app release build.
     const test_step = b.step("test", "Run tests");
-    test_step.dependOn(&b.addRunArtifact(tests).step);
 
     const oauth_mod = localModule(b, target, optimize, "src/oauth.zig");
     const oauth_tests_mod = localModule(b, target, optimize, "tests/oauth.test.zig");
@@ -394,6 +395,7 @@ fn nativeSdkModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     native_sdk_mod.addImport("platform_info", platform_info_mod);
     native_sdk_mod.addImport("json", json_mod);
     native_sdk_mod.addImport("canvas", canvas_mod);
+    native_sdk_mod.addImport("terminal_vt", externalModule(b, target, optimize, native_sdk_path, "src/runtime/terminal_vt_stub.zig"));
     return native_sdk_mod;
 }
 

@@ -8,7 +8,7 @@ const command = process.argv[2] ?? 'check';
 
 if (command !== 'check') throw new Error(`Unsupported Native SDK command: ${command}`);
 
-execFileSync(path.join(sdkPath, 'bin', 'native.js'), ['check', '.'], {
+execFileSync(process.execPath, [path.join(sdkPath, 'bin', 'native.js'), 'check', '.'], {
   cwd: desktopRoot,
   stdio: 'inherit',
   env: { ...process.env, NATIVE_SDK_PATH: sdkPath },
