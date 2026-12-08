@@ -1,8 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
 
+import { expectedArtifactNames } from './desktop-release-contract.mjs';
+
 const [version, source, namesFile] = process.argv.slice(2);
 if (!version || !source) throw new Error('Usage: assert-release-assets.mjs <version> <directory> | <version> --names-file <path>');
-const expected = [`Keco-Studio-Setup-${version}-windows-x64.exe`, `Keco-Studio-${version}-macos-arm64.dmg`, `Keco-Studio-${version}-macos-x64.dmg`].sort();
+const expected = expectedArtifactNames(version).sort();
 let actual;
 try {
   actual = source === '--names-file'
