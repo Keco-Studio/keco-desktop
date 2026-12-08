@@ -10,8 +10,8 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
   const manifest = JSON.parse(read('app.json'));
 
   assert.deepEqual(manifest.platforms, ['macos', 'windows']);
-  assert.deepEqual(manifest.permissions, []);
-  assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url']);
+  assert.deepEqual(manifest.permissions, ['credentials']);
+  assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url', 'credentials']);
   assert.deepEqual(manifest.bridge.commands, [
     {
       name: 'desktop.begin_google_oauth',
@@ -27,6 +27,11 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
       'desktop.save_file_finish',
       'desktop.save_file_cancel',
     ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
+    ...[
+      'desktop.ai_credentials_status',
+      'desktop.ai_credentials_set',
+      'desktop.ai_credentials_delete',
+    ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
   ]);
   assert.deepEqual(manifest.security.navigation.allowed_origins, ['https://keco-studio-main.vercel.app']);
   assert.deepEqual(manifest.security.navigation.external_links, {
@@ -36,6 +41,37 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
   assert.deepEqual(manifest.windows, [{
     label: 'main', title: 'Keco Studio', width: 1280, height: 800, restore_state: true,
   }]);
+});
+
+test('AI credentials use a fixed write-only origin-scoped bridge', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const source = read('src/main.zig');
+  const runnerSource = read('src/runner.zig');
+  const credentialSource = read('src/ai_credentials.zig');
+  const names = [
+    'desktop.ai_credentials_status',
+    'desktop.ai_credentials_set',
+    'desktop.ai_credentials_delete',
+  ];
+
+  for (const name of names) {
+    assert.deepEqual(manifest.bridge.commands.find((command) => command.name === name), {
+      name,
+      origins: ['https://keco-studio-main.vercel.app'],
+    });
+    assert.match(source, new RegExp(name.replaceAll('.', '\\.')));
+  }
+  assert.equal(manifest.bridge.commands.some(({ name }) => /credentials_get|credential_read/.test(name)), false);
+  assert.match(credentialSource, /ai-provider\.openai\.api-key/);
+  assert.match(credentialSource, /ai-provider\.anthropic\.api-key/);
+  assert.match(credentialSource, /ai-provider\.keco\.api-token/);
+  assert.doesNotMatch(source, /desktop\.ai_credentials_get|desktop\.ai_credential_read/);
+  assert.doesNotMatch(source, /native-sdk\.credentials\.(?:get|set|delete)/);
+  assert.doesNotMatch(source, /\.builtin_bridge\s*=/);
+  assert.doesNotMatch(source, /\.js_window_api\s*=\s*true/);
+  assert.match(runnerSource, /builtin_bridge:\s*native_sdk\.BridgePolicy\s*=\s*\.\{\}/);
+  assert.match(runnerSource, /js_window_api:\s*bool\s*=\s*false/);
+  assert.doesNotMatch(source, /std\.debug\.print/);
 });
 
 test('desktop shell opens the fixed production URL with one narrow OAuth bridge command', () => {

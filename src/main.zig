@@ -5,6 +5,7 @@ const oauth = @import("oauth.zig");
 const config = @import("config.zig");
 const url_policy = @import("url_policy.zig");
 const file_transfer = @import("file_transfer.zig");
+const ai_credentials = @import("ai_credentials.zig");
 
 pub const panic = std.debug.FullPanic(native_sdk.debug.capturePanic);
 
@@ -17,7 +18,8 @@ const App = struct {
     handoff_buffer: [16 * 1024]u8 = undefined,
     handoff_len: usize = 0,
     transfers: file_transfer.TransferManager,
-    bridge_handlers: [6]native_sdk.bridge.AsyncHandler = undefined,
+    credentials: ai_credentials.Manager = .{},
+    bridge_handlers: [9]native_sdk.bridge.AsyncHandler = undefined,
 
     fn app(self: *@This()) native_sdk.App {
         return .{
@@ -69,6 +71,21 @@ const App = struct {
                 .name = "desktop.save_file_cancel",
                 .context = self,
                 .invoke_fn = saveFileCancel,
+            },
+            .{
+                .name = "desktop.ai_credentials_status",
+                .context = self,
+                .invoke_fn = aiCredentialsStatus,
+            },
+            .{
+                .name = "desktop.ai_credentials_set",
+                .context = self,
+                .invoke_fn = aiCredentialsSet,
+            },
+            .{
+                .name = "desktop.ai_credentials_delete",
+                .context = self,
+                .invoke_fn = aiCredentialsDelete,
             },
         };
         return .{
@@ -201,6 +218,123 @@ const App = struct {
         try responder.success(invocation.request.id, "{\"status\":\"cancelled\"}");
     }
 
+    fn aiCredentialsStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        if (!std.mem.eql(u8, invocation.request.payload, "{}")) {
+            try responder.fail(invocation.request.id, .invalid_request, "invalid_response");
+            return;
+        }
+        const self: *App = @ptrCast(@alignCast(context));
+        const runtime = self.runtime orelse {
+            try responder.fail(invocation.request.id, .handler_failed, "credential_unavailable");
+            return;
+        };
+        var native_store = NativeCredentialStore{ .runtime = runtime };
+        const status = self.credentials.status(native_store.store()) catch |err| {
+            try respondCredentialFailure(responder, invocation.request.id, err);
+            return;
+        };
+        var output: [192]u8 = undefined;
+        const response = try std.fmt.bufPrint(
+            &output,
+            "{{\"status\":\"ok\",\"providers\":{{\"openai\":{},\"anthropic\":{},\"keco\":{}}}}}",
+            .{ status.openai, status.anthropic, status.keco },
+        );
+        try responder.success(invocation.request.id, response);
+    }
+
+    fn aiCredentialsSet(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const Request = struct {
+            provider: []const u8,
+            secret: []const u8,
+        };
+        var payload_buffer: [8192]u8 = undefined;
+        defer std.crypto.secureZero(u8, &payload_buffer);
+        if (invocation.request.payload.len > payload_buffer.len) {
+            try responder.fail(invocation.request.id, .invalid_request, "invalid_secret");
+            return;
+        }
+        @memcpy(payload_buffer[0..invocation.request.payload.len], invocation.request.payload);
+        var parse_storage: [8192]u8 = undefined;
+        defer std.crypto.secureZero(u8, &parse_storage);
+        var fixed = std.heap.FixedBufferAllocator.init(&parse_storage);
+        var parsed = std.json.parseFromSlice(
+            Request,
+            fixed.allocator(),
+            payload_buffer[0..invocation.request.payload.len],
+            .{ .ignore_unknown_fields = false },
+        ) catch {
+            try responder.fail(invocation.request.id, .invalid_request, "invalid_secret");
+            return;
+        };
+        defer parsed.deinit();
+        const provider = ai_credentials.Provider.parse(parsed.value.provider) catch {
+            try responder.fail(invocation.request.id, .invalid_request, "invalid_provider");
+            return;
+        };
+        ai_credentials.validateSecret(parsed.value.secret) catch {
+            try responder.fail(invocation.request.id, .invalid_request, "invalid_secret");
+            return;
+        };
+        var secret_buffer: [ai_credentials.max_secret_bytes]u8 = undefined;
+        defer std.crypto.secureZero(u8, &secret_buffer);
+        @memcpy(secret_buffer[0..parsed.value.secret.len], parsed.value.secret);
+
+        const self: *App = @ptrCast(@alignCast(context));
+        const runtime = self.runtime orelse {
+            try responder.fail(invocation.request.id, .handler_failed, "credential_unavailable");
+            return;
+        };
+        var native_store = NativeCredentialStore{ .runtime = runtime };
+        var native_confirmation = NativeCredentialConfirmation{ .runtime = runtime };
+        const result = self.credentials.set(
+            native_store.store(),
+            provider,
+            secret_buffer[0..parsed.value.secret.len],
+            native_confirmation.confirmation(),
+        ) catch |err| {
+            try respondCredentialFailure(responder, invocation.request.id, err);
+            return;
+        };
+        try responder.success(
+            invocation.request.id,
+            if (result == .saved) "{\"status\":\"saved\"}" else "{\"status\":\"cancelled\"}",
+        );
+    }
+
+    fn aiCredentialsDelete(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const Request = struct { provider: []const u8 };
+        var parsed = std.json.parseFromSlice(Request, std.heap.page_allocator, invocation.request.payload, .{
+            .ignore_unknown_fields = false,
+        }) catch {
+            try responder.fail(invocation.request.id, .invalid_request, "invalid_provider");
+            return;
+        };
+        defer parsed.deinit();
+        const provider = ai_credentials.Provider.parse(parsed.value.provider) catch {
+            try responder.fail(invocation.request.id, .invalid_request, "invalid_provider");
+            return;
+        };
+        const self: *App = @ptrCast(@alignCast(context));
+        const runtime = self.runtime orelse {
+            try responder.fail(invocation.request.id, .handler_failed, "credential_unavailable");
+            return;
+        };
+        var native_store = NativeCredentialStore{ .runtime = runtime };
+        var native_confirmation = NativeCredentialConfirmation{ .runtime = runtime };
+        const result = self.credentials.delete(
+            native_store.store(),
+            provider,
+            native_confirmation.confirmation(),
+        ) catch |err| {
+            try respondCredentialFailure(responder, invocation.request.id, err);
+            return;
+        };
+        try responder.success(
+            invocation.request.id,
+            if (result == .deleted) "{\"status\":\"deleted\"}" else "{\"status\":\"cancelled\"}",
+        );
+    }
+
     fn startGoogleOAuth(self: *App) !void {
         if (self.oauth_active) return error.OAuthAlreadyActive;
         const runtime = self.runtime orelse return error.RuntimeUnavailable;
@@ -247,6 +381,7 @@ const App = struct {
         const self: *App = @ptrCast(@alignCast(context));
         self.cancelOAuthWorker();
         self.transfers.deinit();
+        self.credentials.deinit();
     }
 
     fn consumeOAuthResult(self: *App, runtime: *native_sdk.Runtime) !void {
@@ -298,6 +433,107 @@ const App = struct {
         self.runtime = runtime;
     }
 };
+
+const NativeCredentialStore = struct {
+    runtime: *native_sdk.Runtime,
+
+    fn store(self: *NativeCredentialStore) ai_credentials.CredentialStore {
+        return .{
+            .context = self,
+            .get_fn = get,
+            .set_fn = set,
+            .delete_fn = delete,
+        };
+    }
+
+    fn get(context: *anyopaque, provider: ai_credentials.Provider, output: []u8) anyerror!?[]const u8 {
+        const self: *NativeCredentialStore = @ptrCast(@alignCast(context));
+        return self.runtime.options.platform.services.getCredential(.{
+            .service = ai_credentials.service,
+            .account = ai_credentials.providerAccount(provider),
+        }, output) catch |err| switch (err) {
+            error.CredentialNotFound => null,
+            error.CredentialStoreLocked => error.CredentialLocked,
+            error.AccessDenied => error.CredentialDenied,
+            else => error.CredentialUnavailable,
+        };
+    }
+
+    fn set(context: *anyopaque, provider: ai_credentials.Provider, secret: []const u8) anyerror!void {
+        const self: *NativeCredentialStore = @ptrCast(@alignCast(context));
+        self.runtime.options.platform.services.setCredential(.{
+            .service = ai_credentials.service,
+            .account = ai_credentials.providerAccount(provider),
+            .secret = secret,
+        }) catch |err| return switch (err) {
+            error.CredentialStoreLocked => error.CredentialLocked,
+            error.AccessDenied => error.CredentialDenied,
+            else => error.CredentialUnavailable,
+        };
+    }
+
+    fn delete(context: *anyopaque, provider: ai_credentials.Provider) anyerror!bool {
+        const self: *NativeCredentialStore = @ptrCast(@alignCast(context));
+        self.runtime.options.platform.services.deleteCredential(.{
+            .service = ai_credentials.service,
+            .account = ai_credentials.providerAccount(provider),
+        }) catch |err| return switch (err) {
+            error.CredentialNotFound => false,
+            error.CredentialStoreLocked => error.CredentialLocked,
+            error.AccessDenied => error.CredentialDenied,
+            else => error.CredentialUnavailable,
+        };
+        return true;
+    }
+};
+
+const NativeCredentialConfirmation = struct {
+    runtime: *native_sdk.Runtime,
+
+    fn confirmation(self: *NativeCredentialConfirmation) ai_credentials.Confirmation {
+        return .{ .context = self, .ask_fn = ask };
+    }
+
+    fn ask(
+        context: *anyopaque,
+        provider: ai_credentials.Provider,
+        action: ai_credentials.ConfirmationAction,
+    ) anyerror!bool {
+        const self: *NativeCredentialConfirmation = @ptrCast(@alignCast(context));
+        var title_buffer: [128]u8 = undefined;
+        const verb = switch (action) {
+            .save => "Save",
+            .replace => "Replace",
+            .delete => "Delete",
+        };
+        const title = try std.fmt.bufPrint(&title_buffer, "{s} {s}?", .{ verb, ai_credentials.providerLabel(provider) });
+        const result = try self.runtime.showMessageDialog(.{
+            .style = .warning,
+            .title = title,
+            .message = "Keco Studio will update this credential for the current operating-system user on this device.",
+            .informative_text = "The saved value is never returned to the web interface.",
+            .primary_button = verb,
+            .secondary_button = "Cancel",
+        });
+        return result == .primary;
+    }
+};
+
+fn respondCredentialFailure(
+    responder: native_sdk.bridge.AsyncResponder,
+    id: []const u8,
+    err: anyerror,
+) !void {
+    const message = switch (err) {
+        error.InvalidProvider => "invalid_provider",
+        error.InvalidSecret => "invalid_secret",
+        error.CredentialBusy => "busy",
+        error.CredentialLocked => "credential_locked",
+        error.CredentialDenied => "credential_denied",
+        else => "credential_unavailable",
+    };
+    try responder.fail(id, .handler_failed, message);
+}
 
 const OAuthWorker = struct {
     const Outcome = union(enum) {
@@ -379,6 +615,9 @@ const bridge_policies = [_]native_sdk.BridgeCommandPolicy{
     .{ .name = "desktop.save_file_chunk", .origins = &allowed_origins },
     .{ .name = "desktop.save_file_finish", .origins = &allowed_origins },
     .{ .name = "desktop.save_file_cancel", .origins = &allowed_origins },
+    .{ .name = "desktop.ai_credentials_status", .origins = &allowed_origins },
+    .{ .name = "desktop.ai_credentials_set", .origins = &allowed_origins },
+    .{ .name = "desktop.ai_credentials_delete", .origins = &allowed_origins },
 };
 const startup_url = "https://keco-studio-main.vercel.app/projects?desktop=1";
 const failure_url = "https://keco-studio-main.vercel.app/?desktop=1&oauth_error=desktop_oauth_failed";

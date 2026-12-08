@@ -243,6 +243,12 @@ pub fn build(b: *std.Build) void {
     file_transfer_tests_mod.addImport("file_transfer", file_transfer_mod);
     const file_transfer_tests = b.addTest(.{ .root_module = file_transfer_tests_mod });
     test_step.dependOn(&b.addRunArtifact(file_transfer_tests).step);
+
+    const ai_credentials_mod = localModule(b, target, optimize, "src/ai_credentials.zig");
+    const ai_credentials_tests_mod = localModule(b, target, optimize, "tests/ai_credentials.test.zig");
+    ai_credentials_tests_mod.addImport("ai_credentials", ai_credentials_mod);
+    const ai_credentials_tests = b.addTest(.{ .root_module = ai_credentials_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(ai_credentials_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C

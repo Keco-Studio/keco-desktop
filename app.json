@@ -6,8 +6,8 @@
     "version": "0.1.0",
     "icons": ["assets/icon.png"],
     "platforms": ["macos", "windows"],
-    "permissions": [],
-    "capabilities": ["webview", "js_bridge", "open_url"],
+    "permissions": ["credentials"],
+    "capabilities": ["webview", "js_bridge", "open_url", "credentials"],
     "bridge": {
         "commands": [
             {
@@ -32,6 +32,18 @@
             },
             {
                 "name": "desktop.save_file_cancel",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.ai_credentials_status",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.ai_credentials_set",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.ai_credentials_delete",
                 "origins": ["https://keco-studio-main.vercel.app"]
             }
         ]
