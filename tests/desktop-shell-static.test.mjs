@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 const desktopRoot = path.resolve(import.meta.dirname, '..');
-const read = (relativePath) => readFileSync(path.join(desktopRoot, relativePath), 'utf8');
+const read = (relativePath) => readFileSync(path.join(desktopRoot, relativePath), 'utf8').replaceAll('\r\n', '\n');
 
 test('desktop runtime protocol declares only implemented origin-scoped capabilities', () => {
   const manifest = JSON.parse(read('app.json'));

@@ -398,6 +398,7 @@ fn nativeSdkModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     native_sdk_mod.addImport("platform_info", platform_info_mod);
     native_sdk_mod.addImport("json", json_mod);
     native_sdk_mod.addImport("canvas", canvas_mod);
+    native_sdk_mod.addImport("terminal_vt", externalModule(b, target, optimize, native_sdk_path, "src/runtime/terminal_vt_stub.zig"));
     return native_sdk_mod;
 }
 

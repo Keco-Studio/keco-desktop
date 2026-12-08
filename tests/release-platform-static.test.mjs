@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
-const read = (relativePath) => readFileSync(path.join(repoRoot, relativePath), 'utf8');
+const read = (relativePath) => readFileSync(path.join(repoRoot, relativePath), 'utf8').replaceAll('\r\n', '\n');
 
 test('Native SDK validation launches its JavaScript CLI through Node on every OS', () => {
   const source = read('scripts/resolve-native-sdk-path.mjs');
@@ -18,6 +18,13 @@ test('Native SDK tests do not link the production Objective-C host into the test
 
   assert.match(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*native_sdk_mod/s);
   assert.doesNotMatch(source, /const tests\s*=\s*b\.addTest\(\.\{\s*\.root_module\s*=\s*app_mod/s);
+  assert.match(source, /native_sdk_mod\.addImport\("terminal_vt",\s*externalModule\(b,\s*target,\s*optimize,\s*native_sdk_path,\s*"src\/runtime\/terminal_vt_stub\.zig"\)\)/);
+});
+
+test('static workflow checks normalize Windows checkout line endings', () => {
+  const source = read('tests/desktop-shell-static.test.mjs');
+
+  assert.match(source, /replaceAll\('\\r\\n', '\\n'\)/);
 });
 
 test('macOS builds use supported Intel and Apple Silicon runner labels', () => {
