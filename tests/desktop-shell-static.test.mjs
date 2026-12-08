@@ -228,6 +228,12 @@ test('desktop release workflow is owned at the repository root', () => {
   assert.equal((workflow.match(/zig build test /g) ?? []).length, 3);
 });
 
+test('desktop release workflow exposes the correlation id in its run identity', () => {
+  const workflow = read('.github/workflows/release-desktop.yml');
+
+  assert.match(workflow, /^run-name: .*\$\{\{ inputs\.release_id \}\}/m);
+});
+
 test('desktop release workflow only creates authenticated idempotent drafts', () => {
   const workflow = read('.github/workflows/release-desktop.yml');
   const requiredInputs = [

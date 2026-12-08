@@ -1,4 +1,5 @@
 name: Release Desktop Apps
+run-name: Desktop ${{ inputs.product_version }} · ${{ inputs.release_id }}
 
 on:
   workflow_dispatch:
