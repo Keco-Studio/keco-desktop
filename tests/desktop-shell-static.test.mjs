@@ -275,6 +275,19 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
   assert.doesNotMatch(workflow, /gh release edit/);
 });
 
+test('desktop workflow dry runs upload verified artifacts without touching releases', () => {
+  const workflow = read('.github/workflows/release-desktop.yml');
+
+  assert.match(workflow, /^      dry_run:\n(?:        .+\n)*        type: boolean$/m);
+  assert.match(workflow, /dry_run:[\s\S]*default: false/);
+  assert.match(workflow, /name: Verify desktop commit belongs to main\n        if: \$\{\{ !inputs\.dry_run \}\}/);
+  assert.match(workflow, /name: Validate Studio release reservation\n        if: \$\{\{ !inputs\.dry_run \}\}/);
+  assert.match(workflow, /name: Upload dry-run release artifacts\n        if: \$\{\{ inputs\.dry_run \}\}/);
+  assert.match(workflow, /name: desktop-release-dry-run/);
+  assert.match(workflow, /path: release-assets\/\*/);
+  assert.match(workflow, /name: Create or reuse exact draft release\n        if: \$\{\{ !inputs\.dry_run \}\}/);
+});
+
 test('Windows installer creates Start Menu and desktop shortcuts with the Keco icon', () => {
   const installer = read('installer/KecoStudio.iss');
   const shortcutContract = /Filename: "\{app\}\\bin\\keco-studio\.exe"; WorkingDir: "\{app\}\\bin"; IconFilename: "\{app\}\\app-icon\.ico"/g;

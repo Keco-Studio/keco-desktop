@@ -29,6 +29,11 @@ on:
         type: choice
         options:
           - draft
+      dry_run:
+        description: Build and verify Actions artifacts without creating a release
+        required: true
+        default: false
+        type: boolean
 
 concurrency:
   group: desktop-release-${{ inputs.release_id }}
@@ -69,6 +74,7 @@ jobs:
           if (process.env.PUBLISH_MODE !== 'draft') throw new Error('PUBLISH_MODE must be draft');
           NODE
       - name: Verify desktop commit belongs to main
+        if: ${{ !inputs.dry_run }}
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$DESKTOP_COMMIT" origin/main
@@ -83,6 +89,7 @@ jobs:
           }
           NODE
       - id: release-app-token
+        if: ${{ !inputs.dry_run }}
         uses: actions/create-github-app-token@v2
         with:
           app-id: "${{ vars.KECO_RELEASE_APP_ID }}"
@@ -92,6 +99,7 @@ jobs:
             keco-desktop
             keco-studio
       - name: Validate Studio release reservation
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: "${{ steps.release-app-token.outputs.token }}"
         run: |
@@ -308,6 +316,7 @@ jobs:
         with:
           node-version: '24'
       - id: release-app-token
+        if: ${{ !inputs.dry_run }}
         uses: actions/create-github-app-token@v2
         with:
           app-id: "${{ vars.KECO_RELEASE_APP_ID }}"
@@ -325,7 +334,15 @@ jobs:
           node scripts/create-desktop-release-metadata.mjs release-assets release-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
           node scripts/verify-desktop-release-metadata.mjs release-assets release-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
           node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" release-assets
+      - name: Upload dry-run release artifacts
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-dry-run
+          path: release-assets/*
+          if-no-files-found: error
       - name: Create or reuse exact draft release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: "${{ steps.release-app-token.outputs.token }}"
         run: |
