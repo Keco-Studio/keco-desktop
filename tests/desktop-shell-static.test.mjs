@@ -218,7 +218,7 @@ test('desktop release workflow is owned at the repository root', () => {
   const workflow = read('.github/workflows/release-desktop.yml');
   const build = read('build.zig');
 
-  assert.doesNotMatch(workflow, /desktop\//);
+  assert.doesNotMatch(workflow, /(?:^|[\s"'])desktop\//);
   assert.match(workflow, /zig build -Dtarget=x86_64-windows-gnu -Dplatform=windows -Doptimize=ReleaseFast/);
   assert.match(workflow, /zig build -Dtarget=x86_64-macos -Dplatform=macos -Doptimize=ReleaseFast/);
   assert.match(workflow, /zig build -Dtarget=aarch64-macos -Dplatform=macos -Doptimize=ReleaseFast/);
@@ -226,6 +226,53 @@ test('desktop release workflow is owned at the repository root', () => {
   assert.equal((build.match(/\.win32_manifest = nativeSdkPath\(b, native_sdk_path, "assets\/native-sdk\.manifest"\);/g) ?? []).length, 2);
   assert.match(workflow, /-Dsupabase-anon-key="\$\{\{ secrets\.NEXT_PUBLIC_SUPABASE_ANON_KEY \}\}"/);
   assert.equal((workflow.match(/zig build test /g) ?? []).length, 3);
+});
+
+test('desktop release workflow only creates authenticated idempotent drafts', () => {
+  const workflow = read('.github/workflows/release-desktop.yml');
+  const requiredInputs = [
+    'product_version',
+    'web_commit',
+    'desktop_commit',
+    'desktop_protocol_version',
+    'release_id',
+    'publish_mode',
+  ];
+
+  for (const input of requiredInputs) {
+    assert.match(workflow, new RegExp(`^      ${input}:\\n(?:        .+\\n)*        required: true$`, 'm'));
+  }
+  assert.doesNotMatch(workflow, /^      version:/m);
+  assert.match(workflow, /PUBLISH_MODE.*draft/);
+  assert.match(workflow, /parseReleaseInputs/);
+  assert.match(workflow, /ref: "?\$\{\{ inputs\.desktop_commit \}\}"?/);
+  assert.match(workflow, /git merge-base --is-ancestor "\$DESKTOP_COMMIT" origin\/main/);
+  assert.match(workflow, /desktop-protocol\.json/);
+  assert.match(workflow, /DESKTOP_PROTOCOL_VERSION/);
+
+  assert.match(workflow, /actions\/create-github-app-token@v2/);
+  assert.match(workflow, /vars\.KECO_RELEASE_APP_ID/);
+  assert.match(workflow, /secrets\.KECO_RELEASE_APP_PRIVATE_KEY/);
+  assert.match(workflow, /Keco-Studio\/keco-studio/);
+  assert.match(workflow, /product-release\.json/);
+  assert.match(workflow, /reserved/);
+  assert.match(workflow, /desktop_ready/);
+
+  assert.match(workflow, /RUNNER_TEMP|runner\.temp/);
+  assert.doesNotMatch(workflow, /create-release-manifest\.mjs[^\n]* app\.json/);
+  assert.equal((workflow.match(/-Dproduct-version=/g) ?? []).length, 6);
+  assert.equal((workflow.match(/-Dweb-commit=/g) ?? []).length, 6);
+  assert.equal((workflow.match(/-Drelease-id=/g) ?? []).length, 6);
+  assert.equal((workflow.match(/verify-packaged-version\.mjs/g) ?? []).length, 3);
+  assert.match(workflow, /create-desktop-release-metadata\.mjs/);
+  assert.match(workflow, /verify-desktop-release-metadata\.mjs/);
+  assert.match(workflow, /assert-release-assets\.mjs/);
+
+  assert.match(workflow, /gh release create[^\n]*--draft/);
+  assert.match(workflow, /gh release download/);
+  assert.match(workflow, /cmp .*desktop-release\.json/);
+  assert.doesNotMatch(workflow, /--draft=false/);
+  assert.doesNotMatch(workflow, /gh release edit/);
 });
 
 test('Windows installer creates Start Menu and desktop shortcuts with the Keco icon', () => {

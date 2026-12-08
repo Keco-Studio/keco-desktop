@@ -7,6 +7,11 @@ Configure the `NEXT_PUBLIC_SUPABASE_ANON_KEY` Actions secret in the
 public client key to Zig with `-Dsupabase-anon-key` so the desktop shell can
 exchange a PKCE authorization code with Supabase.
 
+Configure the cross-repository release GitHub App as the
+`KECO_RELEASE_APP_ID` Actions variable and `KECO_RELEASE_APP_PRIVATE_KEY`
+Actions secret. Its installation must be scoped to `keco-studio` and
+`keco-desktop`; personal access tokens are not accepted by the workflow.
+
 In Supabase Auth URL Configuration, add this redirect URL pattern:
 
 ```text
@@ -30,14 +35,27 @@ platform, architecture, and capabilities. Release builds must supply the
 reserved product version, exact web commit, and release correlation ID as Zig
 build options. Development builds use explicit placeholder values.
 
-Run `Release Desktop Apps` manually with a version without a leading `v` only
-after the platform and installed-app acceptance gates below pass. The 0.1.8
-workflow builds
-and validates these assets before it publishes the GitHub release:
+The Keco Studio release controller dispatches `Release Desktop Apps` with the
+reserved product version, exact web and desktop commits, protocol version,
+release ID, and `publish_mode=draft`. The desktop workflow authenticates that
+request against the matching reserved Studio release, builds the exact desktop
+commit, and creates or reuses an identical draft. It never publishes a release;
+publication remains owned by the Studio controller after web deployment.
+
+The workflow builds and validates exactly these assets:
 
 - `Keco-Studio-Setup-<version>-windows-x64.exe`
 - `Keco-Studio-<version>-macos-x64.dmg`
 - `Keco-Studio-<version>-macos-arm64.dmg`
+- `desktop-release.json`
+
+Retries reuse a draft only when its product version, release ID, web commit,
+desktop commit, protocol version, asset names, sizes, and SHA-256 checksums all
+match. A conflict fails closed and requires investigation.
+
+Desktop tags `v0.1.4` through `v0.1.7` are immutable legacy release records.
+Do not move, delete, or reuse them. Unified product version allocation starts at
+`v0.5.1`, shared by the web deployment and all desktop installers.
 
 ## Installation and sign-in
 
@@ -58,8 +76,8 @@ save dialog and are written in bounded chunks; cancellation leaves no partial
 destination file.
 
 The MCP page still provides setup commands for external Codex and Claude
-clients. Version 0.1.8 does not include a local Skills runtime, MCP client, or
-local model provider.
+clients. The desktop application does not include a local Skills runtime, MCP
+client, or local model provider.
 
 ## Acceptance gates
 

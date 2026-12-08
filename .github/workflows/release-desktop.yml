@@ -3,18 +3,130 @@ name: Release Desktop Apps
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Release version without a leading v
+      product_version:
+        description: Stable product version without a leading v
         required: true
         type: string
+      web_commit:
+        description: Exact Keco Studio web commit
+        required: true
+        type: string
+      desktop_commit:
+        description: Exact Keco Desktop main commit
+        required: true
+        type: string
+      desktop_protocol_version:
+        description: Desktop protocol version from desktop-protocol.json
+        required: true
+        type: string
+      release_id:
+        description: Unified release correlation UUID
+        required: true
+        type: string
+      publish_mode:
+        description: Must be draft; only the Studio controller can publish
+        required: true
+        type: choice
+        options:
+          - draft
+
+concurrency:
+  group: desktop-release-${{ inputs.release_id }}
+  cancel-in-progress: false
 
 jobs:
-  build-windows:
-    runs-on: windows-2022
+  validate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     env:
-      VERSION: "${{ inputs.version }}"
+      PRODUCT_VERSION: "${{ inputs.product_version }}"
+      WEB_COMMIT: "${{ inputs.web_commit }}"
+      DESKTOP_COMMIT: "${{ inputs.desktop_commit }}"
+      DESKTOP_PROTOCOL_VERSION: "${{ inputs.desktop_protocol_version }}"
+      RELEASE_ID: "${{ inputs.release_id }}"
+      PUBLISH_MODE: "${{ inputs.publish_mode }}"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: "${{ inputs.desktop_commit }}"
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Validate release inputs
+        run: |
+          node --input-type=module <<'NODE'
+          import { parseReleaseInputs } from './scripts/desktop-release-contract.mjs';
+          parseReleaseInputs({
+            productVersion: process.env.PRODUCT_VERSION,
+            webCommit: process.env.WEB_COMMIT,
+            desktopCommit: process.env.DESKTOP_COMMIT,
+            protocolVersion: process.env.DESKTOP_PROTOCOL_VERSION,
+            releaseId: process.env.RELEASE_ID,
+          });
+          if (process.env.PUBLISH_MODE !== 'draft') throw new Error('PUBLISH_MODE must be draft');
+          NODE
+      - name: Verify desktop commit belongs to main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$DESKTOP_COMMIT" origin/main
+          test "$(git rev-parse HEAD)" = "$DESKTOP_COMMIT"
+      - name: Verify desktop protocol version
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const protocol = JSON.parse(readFileSync('desktop-protocol.json', 'utf8'));
+          if (String(protocol.protocolVersion) !== process.env.DESKTOP_PROTOCOL_VERSION) {
+            throw new Error(`DESKTOP_PROTOCOL_VERSION does not match desktop-protocol.json: ${protocol.protocolVersion}`);
+          }
+          NODE
+      - id: release-app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: "${{ vars.KECO_RELEASE_APP_ID }}"
+          private-key: "${{ secrets.KECO_RELEASE_APP_PRIVATE_KEY }}"
+          owner: Keco-Studio
+          repositories: |
+            keco-desktop
+            keco-studio
+      - name: Validate Studio release reservation
+        env:
+          GH_TOKEN: "${{ steps.release-app-token.outputs.token }}"
+        run: |
+          mkdir reservation
+          gh release download "v${PRODUCT_VERSION}" --repo Keco-Studio/keco-studio --pattern product-release.json --dir reservation
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const release = JSON.parse(readFileSync('reservation/product-release.json', 'utf8'));
+          const expected = {
+            productVersion: process.env.PRODUCT_VERSION,
+            releaseId: process.env.RELEASE_ID,
+            webCommit: process.env.WEB_COMMIT,
+            desktopCommit: process.env.DESKTOP_COMMIT,
+            desktopProtocolVersion: Number(process.env.DESKTOP_PROTOCOL_VERSION),
+          };
+          if (release.schemaVersion !== 1) throw new Error('Studio product-release.json schemaVersion must be 1');
+          if (!['reserved', 'desktop_ready'].includes(release.status)) {
+            throw new Error(`Studio release status must be reserved or desktop_ready: ${release.status}`);
+          }
+          for (const [field, value] of Object.entries(expected)) {
+            if (release[field] !== value) throw new Error(`Studio product-release.json ${field} does not match`);
+          }
+          NODE
+
+  build-windows:
+    needs: validate
+    runs-on: windows-2022
+    env:
+      PRODUCT_VERSION: "${{ inputs.product_version }}"
+      WEB_COMMIT: "${{ inputs.web_commit }}"
+      RELEASE_ID: "${{ inputs.release_id }}"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: "${{ inputs.desktop_commit }}"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -22,39 +134,56 @@ jobs:
         with:
           version: '0.16.0'
       - run: npm ci
-      - run: node scripts/apply-native-sdk-patches.mjs
-      - run: node scripts/create-release-manifest.mjs "$env:VERSION" app.json
+      - run: npm run check
+      - name: Generate release manifest outside the checkout
         shell: pwsh
-      - run: zig build test -Dtarget=x86_64-windows-gnu -Dplatform=windows -Doptimize=ReleaseSafe -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
-      - run: zig build -Dtarget=x86_64-windows-gnu -Dplatform=windows -Doptimize=ReleaseFast -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
-      - shell: pwsh
         run: |
-          node node_modules/@native-sdk/cli/bin/native.js package --target windows --manifest app.json --binary zig-out/bin/KecoStudio.exe --output release/windows
+          $manifestDir = Join-Path $env:RUNNER_TEMP 'keco-generated'
+          New-Item -ItemType Directory -Force $manifestDir | Out-Null
+          $manifestPath = Join-Path $manifestDir 'app.json'
+          node scripts/create-release-manifest.mjs "$env:PRODUCT_VERSION" "$manifestPath"
+          "GENERATED_MANIFEST=$manifestPath" >> $env:GITHUB_ENV
+      - shell: pwsh
+        run: zig build test -Dtarget=x86_64-windows-gnu -Dplatform=windows -Doptimize=ReleaseSafe "-Dproduct-version=$env:PRODUCT_VERSION" "-Dweb-commit=$env:WEB_COMMIT" "-Drelease-id=$env:RELEASE_ID" -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
+      - shell: pwsh
+        run: zig build -Dtarget=x86_64-windows-gnu -Dplatform=windows -Doptimize=ReleaseFast "-Dproduct-version=$env:PRODUCT_VERSION" "-Dweb-commit=$env:WEB_COMMIT" "-Drelease-id=$env:RELEASE_ID" -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
+      - name: Package and verify Windows x64
+        shell: pwsh
+        run: |
+          node node_modules/@native-sdk/cli/bin/native.js package --target windows --manifest "$env:GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio.exe --output release/windows
           if (!(Test-Path release/windows/bin/keco-studio.exe)) { throw 'Native SDK package is missing the executable' }
           if (!(Test-Path release/windows/bin/WebView2Loader.dll)) { throw 'Native SDK package is missing WebView2Loader.dll' }
           $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path release/windows/bin/keco-studio.exe))
           $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3c)
           $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
           if ($machine -ne 0x8664) { throw "Expected x64 PE machine type, found 0x{0:X4}" -f $machine }
+          node scripts/verify-packaged-version.mjs "$env:PRODUCT_VERSION" windows release/windows
       - run: choco install innosetup --no-progress --yes
-      - shell: pwsh
+      - name: Build Windows installer
+        shell: pwsh
         run: |
           Invoke-WebRequest https://go.microsoft.com/fwlink/p/?LinkId=2124703 -OutFile release/windows/WebView2Bootstrapper.exe
-          $env:KECO_DESKTOP_VERSION = $env:VERSION
+          $env:KECO_DESKTOP_VERSION = $env:PRODUCT_VERSION
           $env:KECO_DESKTOP_SOURCE_DIR = (Resolve-Path release/windows).Path
           iscc installer/KecoStudio.iss
-          Move-Item "installer/Output/Keco-Studio-Setup-$env:VERSION-windows-x64.exe" 
+          Move-Item "installer/Output/Keco-Studio-Setup-$env:PRODUCT_VERSION-windows-x64.exe" .
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-x64
-          path: "Keco-Studio-Setup-${{ inputs.version }}-windows-x64.exe"
+          path: "Keco-Studio-Setup-${{ inputs.product_version }}-windows-x64.exe"
+          if-no-files-found: error
 
   build-macos-x64:
+    needs: validate
     runs-on: macos-15-intel
     env:
-      VERSION: "${{ inputs.version }}"
+      PRODUCT_VERSION: "${{ inputs.product_version }}"
+      WEB_COMMIT: "${{ inputs.web_commit }}"
+      RELEASE_ID: "${{ inputs.release_id }}"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: "${{ inputs.desktop_commit }}"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -62,11 +191,17 @@ jobs:
         with:
           version: '0.16.0'
       - run: npm ci
-      - run: node scripts/apply-native-sdk-patches.mjs
-      - run: node scripts/create-release-manifest.mjs "$VERSION" app.json
-      - run: zig build test -Dtarget=x86_64-macos -Dplatform=macos -Doptimize=ReleaseSafe -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
-      - run: zig build -Dtarget=x86_64-macos -Dplatform=macos -Doptimize=ReleaseFast -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
-      - run: |
+      - run: npm run check
+      - name: Generate release manifest outside the checkout
+        run: |
+          GENERATED_MANIFEST="$RUNNER_TEMP/keco-generated/app.json"
+          mkdir -p "$(dirname "$GENERATED_MANIFEST")"
+          node scripts/create-release-manifest.mjs "$PRODUCT_VERSION" "$GENERATED_MANIFEST"
+          echo "GENERATED_MANIFEST=$GENERATED_MANIFEST" >> "$GITHUB_ENV"
+      - run: zig build test -Dtarget=x86_64-macos -Dplatform=macos -Doptimize=ReleaseSafe -Dproduct-version="$PRODUCT_VERSION" -Dweb-commit="$WEB_COMMIT" -Drelease-id="$RELEASE_ID" -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
+      - run: zig build -Dtarget=x86_64-macos -Dplatform=macos -Doptimize=ReleaseFast -Dproduct-version="$PRODUCT_VERSION" -Dweb-commit="$WEB_COMMIT" -Drelease-id="$RELEASE_ID" -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
+      - name: Package and verify macOS x64
+        run: |
           for attempt in 1 2 3; do
             if [ "$attempt" -gt 1 ]; then
               while IFS= read -r mount_point; do
@@ -75,32 +210,38 @@ jobs:
             fi
             rm -rf release
             mkdir -p release
-            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest app.json --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --archive --signing adhoc --optimize ReleaseFast; then
-              mv release/*.dmg "Keco-Studio-${VERSION}-macos-x64.dmg"
+            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest "$GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --archive --signing adhoc --optimize ReleaseFast; then
+              node scripts/verify-packaged-version.mjs "$PRODUCT_VERSION" macos "release/Keco Studio.app"
+              mv release/*.dmg "Keco-Studio-${PRODUCT_VERSION}-macos-x64.dmg"
               break
             fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
             echo "macOS package attempt ${attempt}/3 failed; retrying after a clean output reset." >&2
             sleep 5
           done
-      - run: |
+      - name: Verify DMG architecture
+        run: |
           mount_point="$(mktemp -d)"
-          hdiutil attach "Keco-Studio-${VERSION}-macos-x64.dmg" -nobrowse -readonly -mountpoint "$mount_point"
+          hdiutil attach "Keco-Studio-${PRODUCT_VERSION}-macos-x64.dmg" -nobrowse -readonly -mountpoint "$mount_point"
           trap 'hdiutil detach "$mount_point"' EXIT
           test "$(lipo -archs "$mount_point/Keco Studio.app/Contents/MacOS/keco-studio")" = "x86_64"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos-x64
-          path: "Keco-Studio-${{ inputs.version }}-macos-x64.dmg"
+          path: "Keco-Studio-${{ inputs.product_version }}-macos-x64.dmg"
+          if-no-files-found: error
 
   build-macos-arm64:
+    needs: validate
     runs-on: macos-14
     env:
-      VERSION: "${{ inputs.version }}"
+      PRODUCT_VERSION: "${{ inputs.product_version }}"
+      WEB_COMMIT: "${{ inputs.web_commit }}"
+      RELEASE_ID: "${{ inputs.release_id }}"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: "${{ inputs.desktop_commit }}"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -108,11 +249,17 @@ jobs:
         with:
           version: '0.16.0'
       - run: npm ci
-      - run: node scripts/apply-native-sdk-patches.mjs
-      - run: node scripts/create-release-manifest.mjs "$VERSION" app.json
-      - run: zig build test -Dtarget=aarch64-macos -Dplatform=macos -Doptimize=ReleaseSafe -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
-      - run: zig build -Dtarget=aarch64-macos -Dplatform=macos -Doptimize=ReleaseFast -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
-      - run: |
+      - run: npm run check
+      - name: Generate release manifest outside the checkout
+        run: |
+          GENERATED_MANIFEST="$RUNNER_TEMP/keco-generated/app.json"
+          mkdir -p "$(dirname "$GENERATED_MANIFEST")"
+          node scripts/create-release-manifest.mjs "$PRODUCT_VERSION" "$GENERATED_MANIFEST"
+          echo "GENERATED_MANIFEST=$GENERATED_MANIFEST" >> "$GITHUB_ENV"
+      - run: zig build test -Dtarget=aarch64-macos -Dplatform=macos -Doptimize=ReleaseSafe -Dproduct-version="$PRODUCT_VERSION" -Dweb-commit="$WEB_COMMIT" -Drelease-id="$RELEASE_ID" -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
+      - run: zig build -Dtarget=aarch64-macos -Dplatform=macos -Doptimize=ReleaseFast -Dproduct-version="$PRODUCT_VERSION" -Dweb-commit="$WEB_COMMIT" -Drelease-id="$RELEASE_ID" -Dsupabase-anon-key="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
+      - name: Package and verify macOS arm64
+        run: |
           for attempt in 1 2 3; do
             if [ "$attempt" -gt 1 ]; then
               while IFS= read -r mount_point; do
@@ -121,47 +268,87 @@ jobs:
             fi
             rm -rf release
             mkdir -p release
-            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest app.json --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --archive --signing adhoc --optimize ReleaseFast; then
-              mv release/*.dmg "Keco-Studio-${VERSION}-macos-arm64.dmg"
+            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest "$GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --archive --signing adhoc --optimize ReleaseFast; then
+              node scripts/verify-packaged-version.mjs "$PRODUCT_VERSION" macos "release/Keco Studio.app"
+              mv release/*.dmg "Keco-Studio-${PRODUCT_VERSION}-macos-arm64.dmg"
               break
             fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
             echo "macOS package attempt ${attempt}/3 failed; retrying after a clean output reset." >&2
             sleep 5
           done
-      - run: |
+      - name: Verify DMG architecture
+        run: |
           mount_point="$(mktemp -d)"
-          hdiutil attach "Keco-Studio-${VERSION}-macos-arm64.dmg" -nobrowse -readonly -mountpoint "$mount_point"
+          hdiutil attach "Keco-Studio-${PRODUCT_VERSION}-macos-arm64.dmg" -nobrowse -readonly -mountpoint "$mount_point"
           trap 'hdiutil detach "$mount_point"' EXIT
           test "$(lipo -archs "$mount_point/Keco Studio.app/Contents/MacOS/keco-studio")" = "arm64"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos-arm64
-          path: "Keco-Studio-${{ inputs.version }}-macos-arm64.dmg"
+          path: "Keco-Studio-${{ inputs.product_version }}-macos-arm64.dmg"
+          if-no-files-found: error
 
-  publish:
-    needs: [build-windows, build-macos-x64, build-macos-arm64]
+  draft:
+    needs: [validate, build-windows, build-macos-x64, build-macos-arm64]
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     env:
-      GH_TOKEN: "${{ github.token }}"
-      VERSION: "${{ inputs.version }}"
+      PRODUCT_VERSION: "${{ inputs.product_version }}"
+      WEB_COMMIT: "${{ inputs.web_commit }}"
+      DESKTOP_COMMIT: "${{ inputs.desktop_commit }}"
+      DESKTOP_PROTOCOL_VERSION: "${{ inputs.desktop_protocol_version }}"
+      RELEASE_ID: "${{ inputs.release_id }}"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: "${{ inputs.desktop_commit }}"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - id: release-app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: "${{ vars.KECO_RELEASE_APP_ID }}"
+          private-key: "${{ secrets.KECO_RELEASE_APP_PRIVATE_KEY }}"
+          owner: Keco-Studio
+          repositories: |
+            keco-desktop
+            keco-studio
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
-      - run: node scripts/assert-release-assets.mjs "$VERSION" release-assets
-      - run: |
-          gh release create "v${VERSION}" --draft --title "Keco Studio ${VERSION}" --generate-notes
-          gh release upload "v${VERSION}" release-assets/*
-          gh release view "v${VERSION}" --json assets --jq '.assets[].name' > release-asset-names.txt
-          node scripts/assert-release-assets.mjs "$VERSION" --names-file release-asset-names.txt
-          gh release edit "v${VERSION}" --draft=false
+      - name: Create and verify desktop release metadata
+        run: |
+          node scripts/create-desktop-release-metadata.mjs release-assets release-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
+          node scripts/verify-desktop-release-metadata.mjs release-assets release-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
+          node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" release-assets
+      - name: Create or reuse exact draft release
+        env:
+          GH_TOKEN: "${{ steps.release-app-token.outputs.token }}"
+        run: |
+          tag="v${PRODUCT_VERSION}"
+          if gh release view "$tag" --repo Keco-Studio/keco-desktop --json isDraft > existing-release.json 2>/dev/null; then
+            node --input-type=module <<'NODE'
+            import { readFileSync } from 'node:fs';
+            if (!JSON.parse(readFileSync('existing-release.json', 'utf8')).isDraft) {
+              throw new Error('Existing desktop release is published and cannot be reused');
+            }
+            NODE
+            mkdir existing-assets
+            gh release download "$tag" --repo Keco-Studio/keco-desktop --dir existing-assets
+            node scripts/verify-desktop-release-metadata.mjs existing-assets existing-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
+            node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" existing-assets
+            cmp release-assets/desktop-release.json existing-assets/desktop-release.json
+          else
+            if gh api "repos/Keco-Studio/keco-desktop/git/ref/tags/${tag}" >/dev/null 2>&1; then
+              echo "Tag ${tag} already exists without a reusable draft release" >&2
+              exit 1
+            fi
+            gh release create "$tag" --repo Keco-Studio/keco-desktop --draft --target "$DESKTOP_COMMIT" --title "Keco Studio ${PRODUCT_VERSION}" --generate-notes
+            gh release upload "$tag" --repo Keco-Studio/keco-desktop release-assets/*
+          fi
+          gh release view "$tag" --repo Keco-Studio/keco-desktop --json assets --jq '.assets[].name' > release-asset-names.txt
+          node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" --names-file release-asset-names.txt
