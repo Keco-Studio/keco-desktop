@@ -1,6 +1,6 @@
 # Keco Studio Desktop Parity 0.1.8 Verification
 
-**Date:** 2026-12-05; final verification refreshed 2026-12-06
+**Date:** 2026-12-05; credential-foundation verification refreshed 2026-12-08
 
 **Desktop branch:** `codex/desktop-parity-0.1.8`
 
@@ -10,32 +10,53 @@
 
 ## Scope
 
-This verification covers the first desktop-parity phase: secure external-link
-handling, bounded native saves for small files, migrated web call sites,
-Windows shortcuts and icon metadata, cross-repository contracts, and release
-documentation.
+This verification covers the first desktop-parity phase plus the local AI
+credential foundation: secure external-link handling, bounded native saves for
+small files, migrated web call sites, Windows shortcuts and icon metadata,
+fixed-provider OS credential storage, the shared Account configuration UI,
+cross-repository contracts, and release documentation.
 
-This phase does not add a local Agent, Skills runtime, MCP client/server
-lifecycle, local model provider, offline mode, signing, notarization, or
-automatic updates.
+The credential foundation stores OpenAI, Anthropic, and self-hosted Keco
+secrets for the current OS user in Windows Credential Manager or macOS
+Keychain. Web content receives configured/not-configured booleans only. This
+phase does not add a local Agent, provider request runtime, Skills runtime, MCP
+client/server lifecycle, offline mode, signing, notarization, or automatic
+updates.
 
 ## Local automated evidence
 
 | Check | Result |
 | --- | --- |
-| Desktop static contract: `npm run check` | Passed; 11/11 tests |
+| Desktop static contract: `npm run check` | Passed; 12/12 tests |
+| Web credential/account focused suites | Passed; 5 suites, 46 tests |
+| Web phase-one regression plus credential UI | Passed; 29 suites, 312 tests |
 | Web desktop/link/download focused suites | Passed; 9 suites, 82 tests |
 | Web payment/MCP/plugin focused suites | Passed; 13 suites, 183 tests |
 | Web media/library/admin/OAuth regression suites | Passed; 6 suites, 11 tests |
 | Web TypeScript: `npm run typecheck` | Passed |
 | Desktop `git diff --check` | Passed |
 | Web `git diff --check` | Passed |
-| Zig unit tests: `zig build test` | Not run locally; Zig 0.16.0 is unavailable on this host |
+| Zig unit tests: `native test . --yes -Dplatform=null` | Passed; 13/13 build steps, 36/36 tests |
+| ReleaseFast null build: `native build . --yes -Dplatform=null` | Passed; 5/5 build steps, executable produced |
 
-The focused web commands cover the shared desktop runtime adapter, Google
-OAuth bridge typing, migrated external links, document/library/map/asset
-downloads, payment routes, the MCP account page, and Keco plugin/Skill
-contracts. They do not replace installed-application acceptance.
+The focused web commands cover the shared desktop runtime adapter, the Desktop
+AI Providers section, Google OAuth bridge typing, migrated external links,
+document/library/map/asset downloads, payment routes, the MCP account page,
+and Keco plugin/Skill contracts. They do not replace installed-application
+acceptance.
+
+Credential security checks confirm that the manifest adds no filesystem
+permission, app-defined bridge commands expose status/set/delete only, Native
+SDK's generic credential bridge remains disabled, JavaScript cannot choose a
+credential service/account, and no credential value is persisted in browser
+storage, logged, fetched, or returned from native code.
+
+The first host-default native test attempt compiled 25 existing tests but could
+not link the Linux application test because this workstation does not install
+GTK4 or WebKitGTK 6.0. Re-running the same test graph with the SDK's hermetic
+null platform compiled `main.zig`, ran all 36 tests, and avoided both live OS
+credential access and unrelated Linux GUI dependencies. Windows and macOS
+platform linkage remains a release-workflow and installed-artifact gate.
 
 ## Code review
 
@@ -86,10 +107,19 @@ three-platform workflow:
 8. Attempt a file larger than 64 MiB and verify it is rejected before native
    transfer begins.
 9. Upload each supported file class through the WebView chooser.
-10. Open the MCP account page and verify its Codex/Claude setup commands still
+10. In an ordinary browser, open Account and verify Desktop AI Providers shows
+    an explanatory notice without credential inputs or mutation controls.
+11. In the installed desktop app, save each provider credential, verify the
+    native Save confirmation, and verify only `Configured` appears after save.
+12. Cancel a Replace confirmation and verify the prior credential remains;
+    then replace and delete it through the corresponding native confirmations.
+13. Verify the OS credential store contains only the fixed Keco entries, no
+    plaintext credential file is created, logout does not delete the entries,
+    and the UI never displays a saved value.
+14. Open the MCP account page and verify its Codex/Claude setup commands still
     render and copy correctly; confirm the desktop app does not claim to run a
     local Skill or MCP runtime.
-11. Uninstall and verify installed shortcuts and application files are removed.
+15. Uninstall and verify installed shortcuts and application files are removed.
 
 Paid generation and real Stripe purchases must not be triggered by ordinary
 automation. Use test-mode or controlled acceptance evidence.

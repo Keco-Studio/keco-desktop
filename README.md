@@ -18,10 +18,16 @@ and checks the shell's static security contract. The popup patch intentionally
 fails when Native SDK's expected Windows host source changes.
 
 The shell has no filesystem permission, local API server, or bundled Next.js
-assets. It permits one application bridge command for desktop Google sign-in,
-callable only by the Keco Studio production origin.
+assets. Its narrow application bridge commands are callable only by the Keco
+Studio production origin.
 Google authorization opens in the system browser and the returned session is
-handed to the existing WebView without persistent native credential storage.
+handed to the existing WebView without persistent native session storage.
+
+The Account page can save, replace, and delete fixed OpenAI, Anthropic, and
+self-hosted Keco credentials in Windows Credential Manager or macOS Keychain.
+The WebView receives only configured/not-configured booleans and can never read
+back a stored secret. This is secure credential storage only: the desktop app
+does not yet run local AI requests, Skills, or an MCP client/server.
 
 ## Release requirements
 

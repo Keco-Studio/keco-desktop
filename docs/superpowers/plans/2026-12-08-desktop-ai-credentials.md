@@ -60,7 +60,7 @@ test "secret validation enforces the cross-platform boundary" {
 
 Add an `ai_credentials` module and `tests/ai_credentials.test.zig` artifact beside the existing focused test artifacts in `build.zig`.
 
-Run: `node scripts/resolve-native-sdk-path.mjs build test`
+Run: `node_modules/.bin/native test . --yes -Dplatform=null`
 
 Expected: FAIL because `src/ai_credentials.zig` does not exist or the required declarations are absent.
 
@@ -119,7 +119,7 @@ and U+3000; do not trim or normalize.
 
 - [ ] **Step 4: Run focused tests to verify GREEN**
 
-Run: `node scripts/resolve-native-sdk-path.mjs build test`
+Run: `node_modules/.bin/native test . --yes -Dplatform=null`
 
 Expected: provider and validation tests pass.
 
@@ -160,7 +160,7 @@ assert every byte in that still-live manager scratch slice is zero.
 
 - [ ] **Step 6: Run tests to verify RED**
 
-Run: `node scripts/resolve-native-sdk-path.mjs build test`
+Run: `node_modules/.bin/native test . --yes -Dplatform=null`
 
 Expected: FAIL because `CredentialStore` and `Manager` behavior is absent.
 
@@ -204,7 +204,7 @@ store deletion. All paths release `busy` and clear scratch.
 
 - [ ] **Step 8: Run native tests and commit Task 1**
 
-Run: `node scripts/resolve-native-sdk-path.mjs build test`
+Run: `node_modules/.bin/native test . --yes -Dplatform=null`
 
 Expected: all native focused tests pass.
 
@@ -272,7 +272,7 @@ In `main.zig`:
 
 Run: `npm run check`
 
-Run: `node scripts/resolve-native-sdk-path.mjs build test`
+Run: `node_modules/.bin/native test . --yes -Dplatform=null`
 
 Expected: all desktop tests pass and the manifest validates.
 
@@ -438,7 +438,7 @@ Run:
 
 ```bash
 npm run check
-node scripts/resolve-native-sdk-path.mjs build test
+node_modules/.bin/native test . --yes -Dplatform=null
 ```
 
 Expected: all desktop static and Zig tests pass. If Zig 0.16 remains unavailable, record that exact environment limitation and do not claim the Zig suite ran.
