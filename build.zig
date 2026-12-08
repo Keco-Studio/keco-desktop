@@ -56,6 +56,13 @@ pub fn build(b: *std.Build) void {
     const cef_auto_install_override = b.option(bool, "cef-auto-install", "Override app.zon CEF auto-install setting");
     const package_target = b.option(PackageTarget, "package-target", "Package target: macos, windows, linux") orelse .macos;
     const native_sdk_path = b.option([]const u8, "native-sdk-path", "Path to the Native SDK framework checkout") orelse default_native_sdk_path;
+    const product_version = b.option([]const u8, "product-version", "Product SemVer") orelse "0.0.0";
+    const parsed_product_version = std.SemanticVersion.parse(product_version) catch {
+        @panic("-Dproduct-version must be stable SemVer without a leading v");
+    };
+    if (parsed_product_version.pre != null or parsed_product_version.build != null) {
+        @panic("-Dproduct-version must be stable SemVer without prerelease or build metadata");
+    }
     const package_optimize_name = @tagName(package_optimize);
     const selected_platform: PlatformOption = switch (platform_option) {
         .auto => if (target.result.os.tag == .macos) .macos else if (target.result.os.tag == .linux) .linux else if (target.result.os.tag == .windows) .windows else .@"null",
@@ -102,7 +109,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "js_bridge", js_bridge_enabled);
     options.addOption(bool, "web_layer", web_layer);
     options.addOption([]const u8, "supabase_anon_key", b.option([]const u8, "supabase-anon-key", "Public Supabase anon key for desktop PKCE exchange") orelse "");
-    options.addOption([]const u8, "product_version", b.option([]const u8, "product-version", "Product SemVer") orelse "0.0.0");
+    options.addOption([]const u8, "product_version", product_version);
     options.addOption([]const u8, "web_commit", b.option([]const u8, "web-commit", "Keco Studio web commit") orelse "development");
     options.addOption([]const u8, "release_id", b.option([]const u8, "release-id", "Unified release correlation ID") orelse "development");
     const options_mod = options.createModule();
@@ -202,7 +209,7 @@ pub fn build(b: *std.Build) void {
         "--optimize",
         package_optimize_name,
         "--output",
-        b.fmt("zig-out/package/{s}-0.1.0-{s}-{s}{s}", .{ app_exe_name, @tagName(package_target), package_optimize_name, packageSuffix(package_target) }),
+        b.fmt("zig-out/package/{s}-{s}-{s}-{s}{s}", .{ app_exe_name, product_version, @tagName(package_target), package_optimize_name, packageSuffix(package_target) }),
         "--binary",
     });
     // The CLI resolves SDK-owned package inputs (the vendored WebView2

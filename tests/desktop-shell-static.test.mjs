@@ -236,3 +236,19 @@ test('Windows installer creates Start Menu and desktop shortcuts with the Keco i
   assert.match(installer, /Name: "\{autodesktop\}\\Keco Studio"/);
   assert.equal((installer.match(shortcutContract) ?? []).length, 2);
 });
+
+test('tracked manifests use development versions and packaging uses the release input', () => {
+  const packageJson = JSON.parse(read('package.json'));
+  const packageLock = JSON.parse(read('package-lock.json'));
+  const manifest = JSON.parse(read('app.json'));
+  const build = read('build.zig');
+
+  assert.equal(packageJson.version, '0.0.0-development');
+  assert.equal(packageLock.version, '0.0.0-development');
+  assert.equal(packageLock.packages[''].version, '0.0.0-development');
+  assert.equal(manifest.version, '0.0.0');
+  assert.doesNotMatch(build, /0\.1\.0/);
+  assert.match(build, /const product_version =/);
+  assert.match(build, /options\.addOption\(\[\]const u8, "product_version", product_version\)/);
+  assert.match(build, /b\.fmt\("zig-out\/package\/\{s\}-\{s\}-\{s\}-\{s\}\{s\}"[\s\S]*product_version/);
+});

@@ -3,7 +3,7 @@
     "id":"dev.keco.studio",
     "name":"keco-studio",
     "display_name":"Keco Studio",
-    "version": "0.1.0",
+    "version": "0.0.0",
     "icons": ["assets/icon.png"],
     "platforms": ["macos", "windows"],
     "permissions": ["credentials"],
