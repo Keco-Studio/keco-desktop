@@ -237,6 +237,20 @@ pub fn build(b: *std.Build) void {
     // in ReleaseSafe. The separate root also avoids linking the application's
     // Objective-C host into Zig's test executable.
     const test_sdk_mod = nativeSdkModule(b, target, .Debug, native_sdk_path);
+    addSqliteEngine(b, test_sdk_mod, native_sdk_path);
+    if (target.result.os.tag == .macos) {
+        const flags: []const []const u8 = if (b.sysroot) |sysroot|
+            &.{ "-fobjc-arc", "-fno-sanitize=builtin", "-ObjC", "-mmacosx-version-min=11.0", "-isysroot", sysroot, b.fmt("-I{s}/usr/include", .{sysroot}) }
+        else
+            &.{ "-fobjc-arc", "-fno-sanitize=builtin", "-ObjC", "-mmacosx-version-min=11.0" };
+        test_sdk_mod.addCSourceFile(.{
+            .file = nativeSdkPath(b, native_sdk_path, "src/platform/macos/image_fit_test.m"),
+            .flags = flags,
+        });
+        test_sdk_mod.linkFramework("Foundation", .{});
+        test_sdk_mod.linkFramework("ImageIO", .{});
+        test_sdk_mod.linkSystemLibrary("objc", .{});
+    }
     const tests = b.addTest(.{ .root_module = test_sdk_mod });
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
