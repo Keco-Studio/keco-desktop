@@ -96,8 +96,8 @@ jobs:
           app-id: "${{ vars.KECO_RELEASE_APP_ID }}"
           private-key: "${{ secrets.KECO_RELEASE_APP_PRIVATE_KEY }}"
           owner: Keco-Studio
+          permission-contents: read
           repositories: |
-            keco-desktop
             keco-studio
       - name: Validate Studio release reservation
         if: ${{ !inputs.dry_run }}
@@ -105,6 +105,27 @@ jobs:
           GH_TOKEN: "${{ steps.release-app-token.outputs.token }}"
         run: |
           mkdir reservation
+          gh api "repos/Keco-Studio/keco-studio/releases/tags/v${PRODUCT_VERSION}" > reservation/release.json
+          gh api "repos/Keco-Studio/keco-studio/git/matching-refs/tags/v${PRODUCT_VERSION}" > reservation/tag-refs.json
+          TAG_PRESENT=$(node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const shell = JSON.parse(readFileSync('reservation/release.json', 'utf8'));
+          const expectedTag = `v${process.env.PRODUCT_VERSION}`;
+          if (!shell.draft || shell.prerelease) throw new Error('Studio reservation must be a stable draft');
+          if (shell.tag_name !== expectedTag) throw new Error('Studio reservation tag_name does not match');
+          if (shell.target_commitish !== process.env.WEB_COMMIT) throw new Error('Studio reservation target_commitish does not match WEB_COMMIT');
+          const assets = shell.assets?.filter(asset => asset.name === 'product-release.json') ?? [];
+          if (shell.assets?.length !== 1 || assets.length !== 1) throw new Error('Studio reservation must contain exactly one product-release.json asset');
+          const refs = JSON.parse(readFileSync('reservation/tag-refs.json', 'utf8'))
+            .filter(ref => ref.ref === `refs/tags/${expectedTag}`);
+          if (refs.length > 1) throw new Error('Studio reservation has multiple exact tag references');
+          process.stdout.write(refs.length === 1 ? 'true' : 'false');
+          NODE
+          )
+          if [ "$TAG_PRESENT" = true ]; then
+            TAG_COMMIT=$(gh api "repos/Keco-Studio/keco-studio/commits/v${PRODUCT_VERSION}" --jq .sha)
+            test "$TAG_COMMIT" = "$WEB_COMMIT"
+          fi
           gh release download "v${PRODUCT_VERSION}" --repo Keco-Studio/keco-studio --pattern product-release.json --dir reservation
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs';
@@ -323,9 +344,9 @@ jobs:
           app-id: "${{ vars.KECO_RELEASE_APP_ID }}"
           private-key: "${{ secrets.KECO_RELEASE_APP_PRIVATE_KEY }}"
           owner: Keco-Studio
+          permission-contents: write
           repositories: |
             keco-desktop
-            keco-studio
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -349,14 +370,33 @@ jobs:
         run: |
           tag="v${PRODUCT_VERSION}"
           mkdir existing-assets
-          if gh release view "$tag" --repo Keco-Studio/keco-desktop --json isDraft,targetCommitish,assets > existing-release.json 2>/dev/null; then
-            node --input-type=module <<'NODE'
+          gh api "repos/Keco-Studio/keco-desktop/git/matching-refs/tags/${tag}" > existing-tag-refs.json
+          TAG_PRESENT=$(node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const expected = `refs/tags/v${process.env.PRODUCT_VERSION}`;
+          const refs = JSON.parse(readFileSync('existing-tag-refs.json', 'utf8')).filter(ref => ref.ref === expected);
+          if (refs.length > 1) throw new Error('Multiple exact desktop tag references exist');
+          process.stdout.write(refs.length === 1 ? 'true' : 'false');
+          NODE
+          )
+          if [ "$TAG_PRESENT" = true ]; then
+            TAG_COMMIT=$(gh api "repos/Keco-Studio/keco-desktop/commits/v${PRODUCT_VERSION}" --jq .sha)
+            test "$TAG_COMMIT" = "$DESKTOP_COMMIT"
+          fi
+          if ! gh release view "$tag" --repo Keco-Studio/keco-desktop --json databaseId,isDraft,isPrerelease,tagName,targetCommitish,body,assets > existing-release.json 2>/dev/null; then
+            if [ "$TAG_PRESENT" = true ]; then
+              echo "Tag ${tag} already exists without a reusable draft release" >&2
+              exit 1
+            fi
+            gh release create "$tag" --repo Keco-Studio/keco-desktop --draft --target "$DESKTOP_COMMIT" --title "Keco Studio ${PRODUCT_VERSION}" --notes-file release-assets/desktop-release.json
+            gh release view "$tag" --repo Keco-Studio/keco-desktop --json databaseId,isDraft,isPrerelease,tagName,targetCommitish,body,assets > existing-release.json
+          fi
+          node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
           import { expectedArtifactNames } from './scripts/desktop-release-contract.mjs';
           const release = JSON.parse(readFileSync('existing-release.json', 'utf8'));
-          if (!release.isDraft) {
-            throw new Error('Existing desktop release is published and cannot be reused');
-          }
+          if (!release.isDraft || release.isPrerelease) throw new Error('Existing desktop release is not a stable reusable draft');
+          if (release.tagName !== `v${process.env.PRODUCT_VERSION}`) throw new Error('Existing desktop release tag does not match PRODUCT_VERSION');
           if (release.targetCommitish !== process.env.DESKTOP_COMMIT) {
             throw new Error('Existing desktop release target does not match DESKTOP_COMMIT');
           }
@@ -365,23 +405,37 @@ jobs:
           if (new Set(names).size !== names.length || names.some((name) => !expected.has(name))) {
             throw new Error('Existing desktop draft contains duplicate or unexpected assets');
           }
+          if (!Number.isSafeInteger(release.databaseId) || release.databaseId <= 0) {
+            throw new Error('Existing desktop release databaseId is invalid');
+          }
+          if (typeof release.body !== 'string' || release.body.length === 0) {
+            throw new Error('Existing desktop release is missing its attestation body');
+          }
           writeFileSync('existing-asset-names.txt', names.length > 0 ? `${names.join('\n')}\n` : '');
+          writeFileSync('draft-attestation.json', release.body);
+          writeFileSync('release-database-id.txt', `${release.databaseId}\n`);
           NODE
-            while IFS= read -r name; do
-              gh release download "$tag" --repo Keco-Studio/keco-desktop --pattern "$name" --dir existing-assets
-            done < existing-asset-names.txt
-          else
-            if gh api "repos/Keco-Studio/keco-desktop/git/ref/tags/${tag}" >/dev/null 2>&1; then
-              echo "Tag ${tag} already exists without a reusable draft release" >&2
-              exit 1
-            fi
-            gh release create "$tag" --repo Keco-Studio/keco-desktop --draft --target "$DESKTOP_COMMIT" --title "Keco Studio ${PRODUCT_VERSION}" --generate-notes
-            : > existing-asset-names.txt
-          fi
-          node scripts/plan-desktop-draft-assets.mjs "$PRODUCT_VERSION" release-assets existing-assets existing-asset-names.txt missing-release-assets.txt
+          while IFS= read -r name; do
+            gh release download "$tag" --repo Keco-Studio/keco-desktop --pattern "$name" --dir existing-assets
+          done < existing-asset-names.txt
+          node scripts/verify-desktop-draft-attestation.mjs existing-assets existing-asset-names.txt draft-attestation.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
+          node scripts/plan-desktop-draft-assets.mjs "$PRODUCT_VERSION" release-assets existing-assets existing-asset-names.txt missing-release-assets.txt metadata-state.txt
+          node scripts/create-desktop-release-metadata.mjs release-assets release-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
+          node scripts/verify-desktop-release-metadata.mjs release-assets release-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
+          node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" release-assets
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          writeFileSync('release-body-patch.json', JSON.stringify({
+            body: readFileSync('release-assets/desktop-release.json', 'utf8'),
+          }));
+          NODE
+          gh api --method PATCH "repos/Keco-Studio/keco-desktop/releases/$(cat release-database-id.txt)" --input release-body-patch.json >/dev/null
           mapfile -t missing_assets < missing-release-assets.txt
           if [ "${#missing_assets[@]}" -gt 0 ]; then
             gh release upload "$tag" --repo Keco-Studio/keco-desktop "${missing_assets[@]}"
+          fi
+          if [ "$(cat metadata-state.txt)" = upload ]; then
+            gh release upload "$tag" --repo Keco-Studio/keco-desktop release-assets/desktop-release.json
           fi
           gh release view "$tag" --repo Keco-Studio/keco-desktop --json assets --jq '.assets[].name' > release-asset-names.txt
           node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" --names-file release-asset-names.txt

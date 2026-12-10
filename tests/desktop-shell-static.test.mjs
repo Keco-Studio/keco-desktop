@@ -257,10 +257,17 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
   assert.match(workflow, /DESKTOP_PROTOCOL_VERSION/);
 
   assert.match(workflow, /actions\/create-github-app-token@v2/);
+  assert.match(workflow, /permission-contents:\s*write/);
   assert.match(workflow, /vars\.KECO_RELEASE_APP_ID/);
   assert.match(workflow, /secrets\.KECO_RELEASE_APP_PRIVATE_KEY/);
   assert.match(workflow, /Keco-Studio\/keco-studio/);
   assert.match(workflow, /product-release\.json/);
+  assert.match(workflow, /releases\/tags\/v\$\{PRODUCT_VERSION\}/);
+  assert.match(workflow, /git\/matching-refs\/tags\/v\$\{PRODUCT_VERSION\}/);
+  assert.match(workflow, /commits\/v\$\{PRODUCT_VERSION\}/);
+  for (const field of ['draft', 'prerelease', 'tag_name', 'target_commitish', 'assets']) {
+    assert.match(workflow, new RegExp(field));
+  }
   assert.match(workflow, /reserved/);
   assert.match(workflow, /desktop_ready/);
 
@@ -275,11 +282,37 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
   assert.match(workflow, /assert-release-assets\.mjs/);
 
   assert.match(workflow, /gh release create[^\n]*--draft/);
+  assert.match(workflow, /gh release create[^\n]*--notes-file release-assets\/desktop-release\.json/);
+  assert.doesNotMatch(workflow, /--generate-notes/);
   assert.match(workflow, /gh release download/);
   assert.match(workflow, /plan-desktop-draft-assets\.mjs/);
+  assert.match(workflow, /verify-desktop-draft-attestation\.mjs/);
   assert.match(workflow, /missing-release-assets\.txt/);
+  assert.match(workflow, /databaseId/);
+  assert.match(workflow, /body/);
+  const planner = workflow.indexOf('node scripts/plan-desktop-draft-assets.mjs');
+  const finalMetadata = workflow.indexOf('node scripts/create-desktop-release-metadata.mjs', planner);
+  const bodyUpdate = workflow.indexOf('--method PATCH', finalMetadata);
+  const installerUpload = workflow.indexOf('gh release upload "$tag" --repo Keco-Studio/keco-desktop "${missing_assets[@]}"');
+  const metadataUpload = workflow.indexOf('gh release upload "$tag" --repo Keco-Studio/keco-desktop release-assets/desktop-release.json');
+  assert.ok(planner >= 0 && finalMetadata > planner, 'final metadata must be regenerated after merging existing assets');
+  assert.ok(bodyUpdate > finalMetadata && installerUpload > bodyUpdate, 'draft attestation body must be updated before installer upload');
+  assert.ok(installerUpload >= 0 && metadataUpload > installerUpload, 'desktop-release.json must be uploaded after all installers');
   assert.doesNotMatch(workflow, /--draft=false/);
   assert.doesNotMatch(workflow, /gh release edit/);
+});
+
+test('desktop workflow scopes each GitHub App token to the one repository and permission it needs', () => {
+  const workflow = read('.github/workflows/release-desktop.yml');
+  const validateJob = workflow.slice(workflow.indexOf('  validate:'), workflow.indexOf('  build-windows:'));
+  const draftJob = workflow.slice(workflow.indexOf('  draft:'));
+
+  assert.match(validateJob, /permission-contents:\s*read/);
+  assert.match(validateJob, /repositories:\s*\|\s*\n\s+keco-studio/);
+  assert.doesNotMatch(validateJob, /repositories:[\s\S]*keco-desktop/);
+  assert.match(draftJob, /permission-contents:\s*write/);
+  assert.match(draftJob, /repositories:\s*\|\s*\n\s+keco-desktop/);
+  assert.doesNotMatch(draftJob, /repositories:[\s\S]*keco-studio/);
 });
 
 test('desktop workflow dry runs upload verified artifacts without touching releases', () => {
