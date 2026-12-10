@@ -42,3 +42,13 @@ test('macOS builds use supported Intel and Apple Silicon runner labels', () => {
   assert.match(source, /build-macos-arm64:[\s\S]*?runs-on:\s*macos-15\s*\n/);
   assert.doesNotMatch(source, /build-macos-arm64:[\s\S]*?runs-on:\s*macos-14\s*\n/);
 });
+
+test('desktop packaging accepts only a published stable Studio release with one reservation manifest', () => {
+  const source = read('.github/workflows/release-desktop.yml');
+
+  assert.match(source, /if \(shell\.draft \|\| shell\.prerelease\)/);
+  assert.match(source, /assets\.length !== 1/);
+  assert.doesNotMatch(source, /release\.assets\?\.length !== 1/);
+  assert.doesNotMatch(source, /shell\.target_commitish !== process\.env\.WEB_COMMIT/);
+  assert.match(source, /\['reserved', 'desktop_ready'\]/);
+});

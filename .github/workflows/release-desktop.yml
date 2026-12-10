@@ -111,21 +111,19 @@ jobs:
           import { readFileSync } from 'node:fs';
           const shell = JSON.parse(readFileSync('reservation/release.json', 'utf8'));
           const expectedTag = `v${process.env.PRODUCT_VERSION}`;
-          if (!shell.draft || shell.prerelease) throw new Error('Studio reservation must be a stable draft');
+          if (shell.draft || shell.prerelease) throw new Error('Studio source release must be published and stable');
           if (shell.tag_name !== expectedTag) throw new Error('Studio reservation tag_name does not match');
-          if (shell.target_commitish !== process.env.WEB_COMMIT) throw new Error('Studio reservation target_commitish does not match WEB_COMMIT');
           const assets = shell.assets?.filter(asset => asset.name === 'product-release.json') ?? [];
-          if (shell.assets?.length !== 1 || assets.length !== 1) throw new Error('Studio reservation must contain exactly one product-release.json asset');
+          if (assets.length !== 1) throw new Error('Studio release must contain exactly one product-release.json asset');
           const refs = JSON.parse(readFileSync('reservation/tag-refs.json', 'utf8'))
             .filter(ref => ref.ref === `refs/tags/${expectedTag}`);
-          if (refs.length > 1) throw new Error('Studio reservation has multiple exact tag references');
-          process.stdout.write(refs.length === 1 ? 'true' : 'false');
+          if (refs.length !== 1) throw new Error('Published Studio release must have exactly one tag reference');
+          process.stdout.write('true');
           NODE
           )
-          if [ "$TAG_PRESENT" = true ]; then
-            TAG_COMMIT=$(gh api "repos/Keco-Studio/keco-studio/commits/v${PRODUCT_VERSION}" --jq .sha)
-            test "$TAG_COMMIT" = "$WEB_COMMIT"
-          fi
+          test "$TAG_PRESENT" = true
+          TAG_COMMIT=$(gh api "repos/Keco-Studio/keco-studio/commits/v${PRODUCT_VERSION}" --jq .sha)
+          test "$TAG_COMMIT" = "$WEB_COMMIT"
           gh release download "v${PRODUCT_VERSION}" --repo Keco-Studio/keco-studio --pattern product-release.json --dir reservation
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs';
