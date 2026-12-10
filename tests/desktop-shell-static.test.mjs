@@ -265,9 +265,10 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
   assert.match(workflow, /releases\/tags\/v\$\{PRODUCT_VERSION\}/);
   assert.match(workflow, /git\/matching-refs\/tags\/v\$\{PRODUCT_VERSION\}/);
   assert.match(workflow, /commits\/v\$\{PRODUCT_VERSION\}/);
-  for (const field of ['draft', 'prerelease', 'tag_name', 'target_commitish', 'assets']) {
+  for (const field of ['draft', 'prerelease', 'tag_name', 'assets']) {
     assert.match(workflow, new RegExp(field));
   }
+  assert.match(workflow, /targetCommitish/);
   assert.match(workflow, /reserved/);
   assert.match(workflow, /desktop_ready/);
 
