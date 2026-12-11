@@ -236,6 +236,7 @@ test('desktop release workflow exposes the correlation id in its run identity', 
 
 test('desktop release workflow only creates authenticated idempotent drafts', () => {
   const workflow = read('.github/workflows/release-desktop.yml');
+  const draftJob = workflow.slice(workflow.indexOf('  draft:'));
   const requiredInputs = [
     'product_version',
     'web_commit',
@@ -282,17 +283,20 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
   assert.match(workflow, /verify-desktop-release-metadata\.mjs/);
   assert.match(workflow, /assert-release-assets\.mjs/);
 
-  assert.match(workflow, /gh release create[^\n]*--draft/);
-  assert.match(workflow, /gh release create[^\n]*--notes-file release-assets\/desktop-release\.json/);
+  assert.match(draftJob, /--method POST "repos\/Keco-Studio\/keco-desktop\/releases" --input create-release\.json/);
+  assert.match(draftJob, /draft: true/);
   assert.match(workflow, /git\/refs[^\n]*ref=refs\/tags\/\$\{tag\}[^\n]*sha=\$DESKTOP_COMMIT/);
   assert.match(workflow, /releases\?per_page=100/);
   assert.match(workflow, /release\.releaseId === process\.env\.RELEASE_ID/);
-  assert.match(workflow, /releases\/\$RECOVERY_RELEASE_ID[^\n]*tag_name=\$tag/);
+  assert.match(workflow, /repos\/Keco-Studio\/keco-desktop\/releases\/\$RECOVERY_RELEASE_ID/);
   const lockDesktopTag = workflow.indexOf('ref=refs/tags/${tag}');
-  const createDraft = workflow.indexOf('gh release create "$tag"');
+  const createDraft = workflow.indexOf('--method POST "repos/Keco-Studio/keco-desktop/releases"');
   assert.ok(lockDesktopTag >= 0 && createDraft > lockDesktopTag, 'desktop tag must be locked before creating its draft release');
   assert.doesNotMatch(workflow, /--generate-notes/);
-  assert.match(workflow, /gh release download/);
+  assert.doesNotMatch(draftJob, /gh release (?:view|download|upload)/);
+  assert.match(draftJob, /Accept: application\/octet-stream/);
+  assert.match(draftJob, /upload_url/);
+  assert.match(draftJob, /--input "\$path"/);
   assert.match(workflow, /plan-desktop-draft-assets\.mjs/);
   assert.match(workflow, /verify-desktop-draft-attestation\.mjs/);
   assert.match(workflow, /missing-release-assets\.txt/);
@@ -301,8 +305,8 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
   const planner = workflow.indexOf('node scripts/plan-desktop-draft-assets.mjs');
   const finalMetadata = workflow.indexOf('node scripts/create-desktop-release-metadata.mjs', planner);
   const bodyUpdate = workflow.indexOf('--method PATCH', finalMetadata);
-  const installerUpload = workflow.indexOf('gh release upload "$tag" --repo Keco-Studio/keco-desktop "${missing_assets[@]}"');
-  const metadataUpload = workflow.indexOf('gh release upload "$tag" --repo Keco-Studio/keco-desktop release-assets/desktop-release.json');
+  const installerUpload = workflow.indexOf('for path in "${missing_assets[@]}"');
+  const metadataUpload = workflow.indexOf('upload_release_asset release-assets/desktop-release.json');
   assert.ok(planner >= 0 && finalMetadata > planner, 'final metadata must be regenerated after merging existing assets');
   assert.ok(bodyUpdate > finalMetadata && installerUpload > bodyUpdate, 'draft attestation body must be updated before installer upload');
   assert.ok(installerUpload >= 0 && metadataUpload > installerUpload, 'desktop-release.json must be uploaded after all installers');
