@@ -284,6 +284,13 @@ test('desktop release workflow only creates authenticated idempotent drafts', ()
 
   assert.match(workflow, /gh release create[^\n]*--draft/);
   assert.match(workflow, /gh release create[^\n]*--notes-file release-assets\/desktop-release\.json/);
+  assert.match(workflow, /git\/refs[^\n]*ref=refs\/tags\/\$\{tag\}[^\n]*sha=\$DESKTOP_COMMIT/);
+  assert.match(workflow, /releases\?per_page=100/);
+  assert.match(workflow, /release\.releaseId === process\.env\.RELEASE_ID/);
+  assert.match(workflow, /releases\/\$RECOVERY_RELEASE_ID[^\n]*tag_name=\$tag/);
+  const lockDesktopTag = workflow.indexOf('ref=refs/tags/${tag}');
+  const createDraft = workflow.indexOf('gh release create "$tag"');
+  assert.ok(lockDesktopTag >= 0 && createDraft > lockDesktopTag, 'desktop tag must be locked before creating its draft release');
   assert.doesNotMatch(workflow, /--generate-notes/);
   assert.match(workflow, /gh release download/);
   assert.match(workflow, /plan-desktop-draft-assets\.mjs/);
