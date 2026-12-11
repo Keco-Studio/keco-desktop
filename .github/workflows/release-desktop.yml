@@ -380,13 +380,37 @@ jobs:
           if [ "$TAG_PRESENT" = true ]; then
             TAG_COMMIT=$(gh api "repos/Keco-Studio/keco-desktop/commits/v${PRODUCT_VERSION}" --jq .sha)
             test "$TAG_COMMIT" = "$DESKTOP_COMMIT"
+          else
+            gh api --method POST "repos/Keco-Studio/keco-desktop/git/refs" -f "ref=refs/tags/${tag}" -f "sha=$DESKTOP_COMMIT" >/dev/null
           fi
+          gh api --paginate --slurp "repos/Keco-Studio/keco-desktop/releases?per_page=100" > existing-release-pages.json
+          RECOVERY_RELEASE_ID=$(node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const pages = JSON.parse(readFileSync('existing-release-pages.json', 'utf8'));
+          const matches = pages.flat().filter(candidate => {
+            if (!candidate.draft || candidate.prerelease || candidate.target_commitish !== process.env.DESKTOP_COMMIT) return false;
+            try {
+              const release = JSON.parse(candidate.body);
+              return release.schemaVersion === 1
+                && release.productVersion === process.env.PRODUCT_VERSION
+                && release.releaseId === process.env.RELEASE_ID
+                && release.webCommit === process.env.WEB_COMMIT
+                && release.desktopCommit === process.env.DESKTOP_COMMIT
+                && release.desktopProtocolVersion === Number(process.env.DESKTOP_PROTOCOL_VERSION);
+            } catch {
+              return false;
+            }
+          });
+          if (matches.length > 1) throw new Error('Multiple recoverable desktop drafts exist for this release');
+          process.stdout.write(matches[0] ? String(matches[0].id) : '');
+          NODE
+          )
           if ! gh release view "$tag" --repo Keco-Studio/keco-desktop --json databaseId,isDraft,isPrerelease,tagName,targetCommitish,body,assets > existing-release.json 2>/dev/null; then
-            if [ "$TAG_PRESENT" = true ]; then
-              echo "Tag ${tag} already exists without a reusable draft release" >&2
-              exit 1
+            if [ -n "$RECOVERY_RELEASE_ID" ]; then
+              gh api --method PATCH "repos/Keco-Studio/keco-desktop/releases/$RECOVERY_RELEASE_ID" -f "tag_name=$tag" -f "target_commitish=$DESKTOP_COMMIT" >/dev/null
+            else
+              gh release create "$tag" --repo Keco-Studio/keco-desktop --draft --target "$DESKTOP_COMMIT" --title "Keco Studio ${PRODUCT_VERSION}" --notes-file release-assets/desktop-release.json
             fi
-            gh release create "$tag" --repo Keco-Studio/keco-desktop --draft --target "$DESKTOP_COMMIT" --title "Keco Studio ${PRODUCT_VERSION}" --notes-file release-assets/desktop-release.json
             gh release view "$tag" --repo Keco-Studio/keco-desktop --json databaseId,isDraft,isPrerelease,tagName,targetCommitish,body,assets > existing-release.json
           fi
           node --input-type=module <<'NODE'
