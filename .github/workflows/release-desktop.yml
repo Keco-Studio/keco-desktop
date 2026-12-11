@@ -405,20 +405,46 @@ jobs:
           process.stdout.write(matches[0] ? String(matches[0].id) : '');
           NODE
           )
-          if ! gh release view "$tag" --repo Keco-Studio/keco-desktop --json databaseId,isDraft,isPrerelease,tagName,targetCommitish,body,assets > existing-release.json 2>/dev/null; then
-            if [ -n "$RECOVERY_RELEASE_ID" ]; then
-              gh api --method PATCH "repos/Keco-Studio/keco-desktop/releases/$RECOVERY_RELEASE_ID" -f "tag_name=$tag" -f "target_commitish=$DESKTOP_COMMIT" >/dev/null
-            else
-              gh release create "$tag" --repo Keco-Studio/keco-desktop --draft --target "$DESKTOP_COMMIT" --title "Keco Studio ${PRODUCT_VERSION}" --notes-file release-assets/desktop-release.json
-            fi
-            gh release view "$tag" --repo Keco-Studio/keco-desktop --json databaseId,isDraft,isPrerelease,tagName,targetCommitish,body,assets > existing-release.json
+          if [ -z "$RECOVERY_RELEASE_ID" ]; then
+            node --input-type=module <<'NODE'
+            import { readFileSync, writeFileSync } from 'node:fs';
+            writeFileSync('create-release.json', JSON.stringify({
+              tag_name: `v${process.env.PRODUCT_VERSION}`,
+              target_commitish: process.env.DESKTOP_COMMIT,
+              name: `Keco Studio ${process.env.PRODUCT_VERSION}`,
+              body: readFileSync('release-assets/desktop-release.json', 'utf8'),
+              draft: true,
+              prerelease: false,
+            }));
+            NODE
+            gh api --method POST "repos/Keco-Studio/keco-desktop/releases" --input create-release.json > created-release.json
+            RECOVERY_RELEASE_ID=$(node --input-type=module <<'NODE'
+            import { readFileSync } from 'node:fs';
+            const release = JSON.parse(readFileSync('created-release.json', 'utf8'));
+            if (!Number.isSafeInteger(release.id) || release.id <= 0) throw new Error('Created desktop draft returned an invalid release ID');
+            process.stdout.write(String(release.id));
+            NODE
+            )
           fi
+          gh api "repos/Keco-Studio/keco-desktop/releases/$RECOVERY_RELEASE_ID" > existing-release-api.json
           node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
           import { expectedArtifactNames } from './scripts/desktop-release-contract.mjs';
-          const release = JSON.parse(readFileSync('existing-release.json', 'utf8'));
+          const apiRelease = JSON.parse(readFileSync('existing-release-api.json', 'utf8'));
+          const release = {
+            databaseId: apiRelease.id,
+            isDraft: apiRelease.draft,
+            isPrerelease: apiRelease.prerelease,
+            tagName: apiRelease.tag_name,
+            targetCommitish: apiRelease.target_commitish,
+            body: apiRelease.body,
+            uploadUrl: apiRelease.upload_url?.replace('{?name,label}', ''),
+            assets: (apiRelease.assets ?? []).map(asset => ({ name: asset.name, apiUrl: asset.url })),
+          };
           if (!release.isDraft || release.isPrerelease) throw new Error('Existing desktop release is not a stable reusable draft');
-          if (release.tagName !== `v${process.env.PRODUCT_VERSION}`) throw new Error('Existing desktop release tag does not match PRODUCT_VERSION');
+          if (release.tagName !== `v${process.env.PRODUCT_VERSION}` && !/^untagged-[a-f0-9]+$/.test(release.tagName)) {
+            throw new Error('Existing desktop release tag is neither the product tag nor a GitHub draft placeholder');
+          }
           if (release.targetCommitish !== process.env.DESKTOP_COMMIT) {
             throw new Error('Existing desktop release target does not match DESKTOP_COMMIT');
           }
@@ -433,13 +459,18 @@ jobs:
           if (typeof release.body !== 'string' || release.body.length === 0) {
             throw new Error('Existing desktop release is missing its attestation body');
           }
+          if (typeof release.uploadUrl !== 'string' || release.uploadUrl.length === 0) {
+            throw new Error('Existing desktop release is missing its asset upload URL');
+          }
           writeFileSync('existing-asset-names.txt', names.length > 0 ? `${names.join('\n')}\n` : '');
+          writeFileSync('existing-asset-api.txt', release.assets.map(asset => `${asset.name}\t${asset.apiUrl}`).join('\n') + (names.length > 0 ? '\n' : ''));
           writeFileSync('draft-attestation.json', release.body);
           writeFileSync('release-database-id.txt', `${release.databaseId}\n`);
+          writeFileSync('release-upload-url.txt', `${release.uploadUrl}\n`);
           NODE
-          while IFS= read -r name; do
-            gh release download "$tag" --repo Keco-Studio/keco-desktop --pattern "$name" --dir existing-assets
-          done < existing-asset-names.txt
+          while IFS=$'\t' read -r name api_url; do
+            gh api "$api_url" -H "Accept: application/octet-stream" > "existing-assets/$name"
+          done < existing-asset-api.txt
           node scripts/verify-desktop-draft-attestation.mjs existing-assets existing-asset-names.txt draft-attestation.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
           node scripts/plan-desktop-draft-assets.mjs "$PRODUCT_VERSION" release-assets existing-assets existing-asset-names.txt missing-release-assets.txt metadata-state.txt
           node scripts/create-desktop-release-metadata.mjs release-assets release-assets/desktop-release.json "$PRODUCT_VERSION" "$WEB_COMMIT" "$DESKTOP_COMMIT" "$DESKTOP_PROTOCOL_VERSION" "$RELEASE_ID"
@@ -452,12 +483,22 @@ jobs:
           }));
           NODE
           gh api --method PATCH "repos/Keco-Studio/keco-desktop/releases/$(cat release-database-id.txt)" --input release-body-patch.json >/dev/null
+          upload_release_asset() {
+            local path="$1"
+            local name encoded_name upload_url
+            name=$(basename "$path")
+            encoded_name=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$name")
+            upload_url=$(cat release-upload-url.txt)
+            gh api --method POST "${upload_url}?name=${encoded_name}" -H "Content-Type: application/octet-stream" --input "$path" >/dev/null
+          }
           mapfile -t missing_assets < missing-release-assets.txt
           if [ "${#missing_assets[@]}" -gt 0 ]; then
-            gh release upload "$tag" --repo Keco-Studio/keco-desktop "${missing_assets[@]}"
+            for path in "${missing_assets[@]}"; do
+              upload_release_asset "$path"
+            done
           fi
           if [ "$(cat metadata-state.txt)" = upload ]; then
-            gh release upload "$tag" --repo Keco-Studio/keco-desktop release-assets/desktop-release.json
+            upload_release_asset release-assets/desktop-release.json
           fi
-          gh release view "$tag" --repo Keco-Studio/keco-desktop --json assets --jq '.assets[].name' > release-asset-names.txt
+          gh api "repos/Keco-Studio/keco-desktop/releases/$(cat release-database-id.txt)" --jq '.assets[].name' > release-asset-names.txt
           node scripts/assert-release-assets.mjs "$PRODUCT_VERSION" --names-file release-asset-names.txt
