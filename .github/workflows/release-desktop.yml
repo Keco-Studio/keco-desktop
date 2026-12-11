@@ -416,14 +416,14 @@ jobs:
               draft: true,
               prerelease: false,
             }));
-            NODE
+          NODE
             gh api --method POST "repos/Keco-Studio/keco-desktop/releases" --input create-release.json > created-release.json
             RECOVERY_RELEASE_ID=$(node --input-type=module <<'NODE'
             import { readFileSync } from 'node:fs';
             const release = JSON.parse(readFileSync('created-release.json', 'utf8'));
             if (!Number.isSafeInteger(release.id) || release.id <= 0) throw new Error('Created desktop draft returned an invalid release ID');
             process.stdout.write(String(release.id));
-            NODE
+          NODE
             )
           fi
           gh api "repos/Keco-Studio/keco-desktop/releases/$RECOVERY_RELEASE_ID" > existing-release-api.json
