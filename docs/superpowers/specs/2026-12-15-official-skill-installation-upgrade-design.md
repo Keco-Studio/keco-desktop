@@ -413,6 +413,7 @@ desktop.skills_upgrade
 desktop.skills_set_enabled
 desktop.skills_uninstall
 desktop.skills_cancel_operation
+desktop.skills_operation_events
 ```
 
 Mutation requests accept only a `skillId`; enabling additionally accepts one
@@ -422,8 +423,14 @@ JavaScript.
 
 Install and upgrade return a random operation ID when the request is accepted,
 before network work begins. Verified intent and native confirmation occur later
-in the same event-driven operation. The shell forwards sanitized progress
-events:
+in the same event-driven operation. Native SDK's application bridge is
+request/response based, so the adapter consumes progress through bounded long
+polls to `desktop.skills_operation_events` instead of native-to-page JavaScript
+injection. A poll supplies the operation ID and last accepted event sequence,
+waits at most 25 seconds, and returns at most 32 ordered events plus the next
+sequence cursor. Only one outstanding poll is allowed per operation and desktop
+session. Disconnecting the page ends its poll but does not cancel the native
+operation. The shell returns these sanitized progress events:
 
 ```text
 queued
@@ -440,10 +447,12 @@ rolled_back
 ```
 
 Events contain the operation ID, Skill ID, phase, an optional bounded progress
-percentage, and a stable error code. They never contain a local path, URL,
-archive name, file contents, raw parser error, or signature material. After a
-Host crash, the shell restarts it, recovery runs before new mutations, and the
-WebView receives the reconciled final operation state.
+percentage, a strictly increasing sequence, and a stable error code. They never
+contain a local path, URL, archive name, file contents, raw parser error, or
+signature material. An unknown operation ID and a cursor older than the bounded
+retained event window return stable errors rather than another operation's
+data. After a Host crash, the shell restarts it, recovery runs before new
+mutations, and the WebView receives the reconciled final operation state.
 
 ## Web runtime adapter and management interface
 
