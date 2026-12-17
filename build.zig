@@ -266,6 +266,76 @@ pub fn build(b: *std.Build) void {
     runtime_info_tests_mod.addImport("runtime_info", runtime_info_mod);
     const runtime_info_tests = b.addTest(.{ .root_module = runtime_info_tests_mod });
     test_step.dependOn(&b.addRunArtifact(runtime_info_tests).step);
+
+    const skill_types_mod = localModule(b, target, optimize, "src/skills/types.zig");
+    const skill_path_mod = localModule(b, target, optimize, "src/skills/portable_path.zig");
+    skill_path_mod.addImport("types", skill_types_mod);
+    const skill_manifest_mod = localModule(b, target, optimize, "src/skills/manifest.zig");
+    skill_manifest_mod.addImport("types", skill_types_mod);
+    skill_manifest_mod.addImport("portable_path", skill_path_mod);
+    const skill_manifest_tests_mod = localModule(b, target, optimize, "tests/skill_manifest.test.zig");
+    skill_manifest_tests_mod.addImport("skill_manifest", skill_manifest_mod);
+    const skill_manifest_tests = b.addTest(.{ .root_module = skill_manifest_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_manifest_tests).step);
+
+    const skill_path_tests_mod = localModule(b, target, optimize, "tests/skill_portable_path.test.zig");
+    skill_path_tests_mod.addImport("portable_path", skill_path_mod);
+    const skill_path_tests = b.addTest(.{ .root_module = skill_path_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_path_tests).step);
+
+    const skill_archive_mod = localModule(b, target, optimize, "src/skills/archive.zig");
+    skill_archive_mod.addImport("types", skill_types_mod);
+    skill_archive_mod.addImport("portable_path", skill_path_mod);
+    skill_archive_mod.addIncludePath(b.path("third_party/miniz"));
+    skill_archive_mod.link_libc = true;
+    const skill_archive_tests_mod = localModule(b, target, optimize, "tests/skill_archive.test.zig");
+    skill_archive_tests_mod.addImport("archive", skill_archive_mod);
+    skill_archive_tests_mod.addIncludePath(b.path("third_party/miniz"));
+    skill_archive_tests_mod.addCSourceFile(.{ .file = b.path("third_party/miniz/miniz.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    skill_archive_tests_mod.addCSourceFile(.{ .file = b.path("src/skills/miniz_bridge.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME", "-DKECO_MINIZ_TEST_WRITER" } });
+    skill_archive_tests_mod.link_libc = true;
+    const skill_archive_tests = b.addTest(.{ .root_module = skill_archive_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_archive_tests).step);
+
+    const skill_catalog_mod = localModule(b, target, optimize, "src/skills/catalog.zig");
+    skill_catalog_mod.addImport("types", skill_types_mod);
+    const skill_catalog_tests_mod = localModule(b, target, optimize, "tests/skill_catalog.test.zig");
+    skill_catalog_tests_mod.addImport("catalog", skill_catalog_mod);
+    const skill_catalog_tests = b.addTest(.{ .root_module = skill_catalog_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_catalog_tests).step);
+
+    const skill_verifier_mod = localModule(b, target, optimize, "src/skills/verifier.zig");
+    skill_verifier_mod.addImport("archive", skill_archive_mod);
+    skill_verifier_mod.addImport("catalog", skill_catalog_mod);
+    skill_verifier_mod.addImport("manifest", skill_manifest_mod);
+    skill_verifier_mod.addImport("types", skill_types_mod);
+    const skill_verifier_tests_mod = localModule(b, target, optimize, "tests/skill_verifier.test.zig");
+    skill_verifier_tests_mod.addImport("verifier", skill_verifier_mod);
+    skill_verifier_tests_mod.addImport("catalog", skill_catalog_mod);
+    skill_verifier_tests_mod.addImport("types", skill_types_mod);
+    skill_verifier_tests_mod.addIncludePath(b.path("third_party/miniz"));
+    skill_verifier_tests_mod.addCSourceFile(.{ .file = b.path("third_party/miniz/miniz.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    skill_verifier_tests_mod.addCSourceFile(.{ .file = b.path("src/skills/miniz_bridge.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME", "-DKECO_MINIZ_TEST_WRITER" } });
+    skill_verifier_tests_mod.link_libc = true;
+    const skill_verifier_tests = b.addTest(.{ .root_module = skill_verifier_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_verifier_tests).step);
+
+    const skill_store_mod = localModule(b, target, optimize, "src/skills/store.zig");
+    skill_store_mod.addImport("types", skill_types_mod);
+    const skill_store_tests_mod = localModule(b, target, optimize, "tests/skill_store.test.zig");
+    skill_store_tests_mod.addImport("store", skill_store_mod);
+    skill_store_tests_mod.addImport("types", skill_types_mod);
+    const skill_store_tests = b.addTest(.{ .root_module = skill_store_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_store_tests).step);
+
+    const skill_installer_mod = localModule(b, target, optimize, "src/skills/installer.zig");
+    skill_installer_mod.addImport("store", skill_store_mod);
+    skill_installer_mod.addImport("types", skill_types_mod);
+    const skill_installer_tests_mod = localModule(b, target, optimize, "tests/skill_installer.test.zig");
+    skill_installer_tests_mod.addImport("installer", skill_installer_mod);
+    skill_installer_tests_mod.addImport("store", skill_store_mod);
+    const skill_installer_tests = b.addTest(.{ .root_module = skill_installer_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_installer_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C
