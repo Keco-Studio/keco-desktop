@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 1,
+  "sequence": 1,
+  "generatedAt": "2026-12-15T22:40:00.000Z",
+  "skills": [
+    {
+      "id": "keco-build-tables-from-document",
+      "name": "Keco Build Tables From Document",
+      "description": "Build Keco tables from a project document.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:cb781a059e1faf0b8cfd9909e52b747eb2791c0da70130263febf5195f08b383",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-build-tables-from-document-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-build-tables-from-document-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-create-character-animation",
+      "name": "Keco Create Character Animation",
+      "description": "Create Keco PixelLab character and animation assets.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:3d8c0e7abfacf492ac0437e5744ad2bb848461cc44ba87d147bf2423975b2bb9",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-create-character-animation-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-create-character-animation-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-create-map",
+      "name": "Keco Create Map",
+      "description": "Create and revise complete saved Keco maps.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:b5ec7ae7740a8520c3e404775faad27b5a4e2b782cf1e599298393a520ac7f0a",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-create-map-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-create-map-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-develop-godot-slice-v2",
+      "name": "Keco Develop Godot Slice V2",
+      "description": "Develop Keco-driven Godot slices.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:f028299f1594052b5eed5cee2f91eb0e680dcb36a2516d41c2a97f1efa572d13",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-develop-godot-slice-v2-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-develop-godot-slice-v2-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-evaluate-game",
+      "name": "Keco Evaluate Game",
+      "description": "Evaluate Keco-driven Godot games with EDD evidence.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:ffc65051fde7f510178abf1a72800f45acc03093d00fde8aab5e504c367a6b57",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-evaluate-game-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-evaluate-game-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-evaluate-gdd",
+      "name": "Keco Evaluate Gdd",
+      "description": "Score Keco GDD documents with EDD.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:3c9b75d5c6b102f2a1a05db72ab3a95329f6f02073cde49183686be94292cae9",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-evaluate-gdd-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-evaluate-gdd-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-godot-slice-assets",
+      "name": "Keco Godot Slice Assets",
+      "description": "Resolve and validate Keco Godot slice assets.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:b4921667bdd8bafa428ebbc27d04ad5543f7b5d425b7a36d4eee5cc9d14971e1",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-assets-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-assets-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-godot-slice-delivery",
+      "name": "Keco Godot Slice Delivery",
+      "description": "Finalize Keco Godot slice delivery.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:81d3482afdd4b21f0edd9c330b4abece9335fad57b63126a881a0e9e71ac78fa",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-delivery-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-delivery-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-godot-slice-implementation",
+      "name": "Keco Godot Slice Implementation",
+      "description": "Execute Keco Godot slice implementation tasks.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:446f96d774cd99940b5b366cfd8c49a4993802b681521ad53d564979dc1b3813",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-implementation-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-implementation-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-godot-slice-preflight",
+      "name": "Keco Godot Slice Preflight",
+      "description": "Run Keco Godot slice preflight validation.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:3dc7665d2a08f0f806aa3c3a8e3e3e6919d1162b00ccfa7f4b057cf4d04153ae",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-preflight-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-preflight-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-godot-slice-verification",
+      "name": "Keco Godot Slice Verification",
+      "description": "Verify Keco Godot slice runtime evidence.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:71eb8fdbfffe596ae8eb36141aaab09411b256b5799cef0e6eacde81110dd23b",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-verification-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-godot-slice-verification-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-import-local-assets",
+      "name": "Keco Import Local Assets",
+      "description": "Import local images into Keco assets.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:ed7c672115918e9f6c78ac7e6cc839648ede277f66a3bd850080994cde9a979e",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-import-local-assets-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-import-local-assets-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "keco-manage-game-design-system",
+      "name": "Keco Manage Game Design System",
+      "description": "Manage Keco game design systems.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:7e3a13ec0fe2b2504e6be1bf01d87589c65a8bab8ab9695b347e53a6e0b87c89",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-manage-game-design-system-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/keco-manage-game-design-system-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    },
+    {
+      "id": "pixellab-map-assets",
+      "name": "Pixellab Map Assets",
+      "description": "Create and integrate PixelLab map assets for Godot.",
+      "latestVersion": "1.0.0",
+      "archiveSha256": "sha256:ac13f0ade8a34e101bf48bf74878fee125f9c1ce1da6b045b42f96b3d15114d7",
+      "archiveUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/pixellab-map-assets-1.0.0.zip",
+      "signatureUrl": "https://github.com/Keco-Studio/keco-studio/releases/download/skills-catalog/pixellab-map-assets-1.0.0.zip.sig",
+      "changelog": "Initial release."
+    }
+  ]
+}

@@ -66,6 +66,17 @@ pub const Inspection = struct {
             try output.sync(io);
         }
     }
+
+    pub fn readFile(self: *const Inspection, allocator: std.mem.Allocator, entry: File) ![]u8 {
+        const size: usize = std.math.cast(usize, entry.uncompressed_bytes) orelse return error.ArchiveLimitExceeded;
+        const body = try allocator.alloc(u8, size);
+        errdefer allocator.free(body);
+        const zip = keco_miniz_reader_open(self.archive_bytes.ptr, self.archive_bytes.len) orelse return error.InvalidArchive;
+        defer keco_miniz_reader_close(zip);
+        if (keco_miniz_reader_extract(zip, entry.archive_index, body.ptr, body.len) == 0)
+            return error.ArchiveExtractionFailed;
+        return body;
+    }
 };
 
 pub const Archive = struct {

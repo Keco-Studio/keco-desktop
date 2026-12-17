@@ -57,6 +57,21 @@ pub const Manifest = struct {
         self.parsed.deinit();
         self.* = undefined;
     }
+
+    pub fn version(self: *const Manifest) []const u8 {
+        return self.parsed.value.object.get("version").?.string;
+    }
+
+    pub fn fileCount(self: *const Manifest) usize {
+        return self.parsed.value.object.get("files").?.object.count();
+    }
+
+    pub fn fileDigest(self: *const Manifest, path: []const u8) ?[32]u8 {
+        const value = self.parsed.value.object.get("files").?.object.get(path) orelse return null;
+        var digest: [32]u8 = undefined;
+        _ = std.fmt.hexToBytes(&digest, value.string[7..]) catch return null;
+        return digest;
+    }
 };
 
 fn stringField(object: std.json.ObjectMap, key: []const u8) ![]const u8 {
