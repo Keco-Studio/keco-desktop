@@ -266,6 +266,22 @@ pub fn build(b: *std.Build) void {
     runtime_info_tests_mod.addImport("runtime_info", runtime_info_mod);
     const runtime_info_tests = b.addTest(.{ .root_module = runtime_info_tests_mod });
     test_step.dependOn(&b.addRunArtifact(runtime_info_tests).step);
+
+    const skill_types_mod = localModule(b, target, optimize, "src/skills/types.zig");
+    const skill_path_mod = localModule(b, target, optimize, "src/skills/portable_path.zig");
+    skill_path_mod.addImport("types", skill_types_mod);
+    const skill_manifest_mod = localModule(b, target, optimize, "src/skills/manifest.zig");
+    skill_manifest_mod.addImport("types", skill_types_mod);
+    skill_manifest_mod.addImport("portable_path", skill_path_mod);
+    const skill_manifest_tests_mod = localModule(b, target, optimize, "tests/skill_manifest.test.zig");
+    skill_manifest_tests_mod.addImport("skill_manifest", skill_manifest_mod);
+    const skill_manifest_tests = b.addTest(.{ .root_module = skill_manifest_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_manifest_tests).step);
+
+    const skill_path_tests_mod = localModule(b, target, optimize, "tests/skill_portable_path.test.zig");
+    skill_path_tests_mod.addImport("portable_path", skill_path_mod);
+    const skill_path_tests = b.addTest(.{ .root_module = skill_path_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_path_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C
