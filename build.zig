@@ -319,6 +319,23 @@ pub fn build(b: *std.Build) void {
     skill_verifier_tests_mod.link_libc = true;
     const skill_verifier_tests = b.addTest(.{ .root_module = skill_verifier_tests_mod });
     test_step.dependOn(&b.addRunArtifact(skill_verifier_tests).step);
+
+    const skill_store_mod = localModule(b, target, optimize, "src/skills/store.zig");
+    skill_store_mod.addImport("types", skill_types_mod);
+    const skill_store_tests_mod = localModule(b, target, optimize, "tests/skill_store.test.zig");
+    skill_store_tests_mod.addImport("store", skill_store_mod);
+    skill_store_tests_mod.addImport("types", skill_types_mod);
+    const skill_store_tests = b.addTest(.{ .root_module = skill_store_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_store_tests).step);
+
+    const skill_installer_mod = localModule(b, target, optimize, "src/skills/installer.zig");
+    skill_installer_mod.addImport("store", skill_store_mod);
+    skill_installer_mod.addImport("types", skill_types_mod);
+    const skill_installer_tests_mod = localModule(b, target, optimize, "tests/skill_installer.test.zig");
+    skill_installer_tests_mod.addImport("installer", skill_installer_mod);
+    skill_installer_tests_mod.addImport("store", skill_store_mod);
+    const skill_installer_tests = b.addTest(.{ .root_module = skill_installer_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_installer_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C
