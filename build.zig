@@ -282,6 +282,20 @@ pub fn build(b: *std.Build) void {
     skill_path_tests_mod.addImport("portable_path", skill_path_mod);
     const skill_path_tests = b.addTest(.{ .root_module = skill_path_tests_mod });
     test_step.dependOn(&b.addRunArtifact(skill_path_tests).step);
+
+    const skill_archive_mod = localModule(b, target, optimize, "src/skills/archive.zig");
+    skill_archive_mod.addImport("types", skill_types_mod);
+    skill_archive_mod.addImport("portable_path", skill_path_mod);
+    skill_archive_mod.addIncludePath(b.path("third_party/miniz"));
+    skill_archive_mod.link_libc = true;
+    const skill_archive_tests_mod = localModule(b, target, optimize, "tests/skill_archive.test.zig");
+    skill_archive_tests_mod.addImport("archive", skill_archive_mod);
+    skill_archive_tests_mod.addIncludePath(b.path("third_party/miniz"));
+    skill_archive_tests_mod.addCSourceFile(.{ .file = b.path("third_party/miniz/miniz.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    skill_archive_tests_mod.addCSourceFile(.{ .file = b.path("src/skills/miniz_bridge.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME", "-DKECO_MINIZ_TEST_WRITER" } });
+    skill_archive_tests_mod.link_libc = true;
+    const skill_archive_tests = b.addTest(.{ .root_module = skill_archive_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_archive_tests).step);
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C
