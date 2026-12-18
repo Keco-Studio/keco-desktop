@@ -194,3 +194,14 @@ test "client closes transport when request frame encoding fails" {
     try std.testing.expect(fake.closed);
     try std.testing.expectEqual(@as(usize, 0), fake.request_count);
 }
+
+test "client deinit leaves the secret zeroed and is idempotent" {
+    var fake = FakeTransport.init([_]u8{0x4b} ** protocol.secret_length);
+    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    const zero_secret = [_]u8{0} ** protocol.secret_length;
+
+    client.deinit();
+    try std.testing.expectEqualSlices(u8, &zero_secret, &client.secret);
+    client.deinit();
+    try std.testing.expectEqualSlices(u8, &zero_secret, &client.secret);
+}

@@ -44,7 +44,6 @@ pub const Client = struct {
 
     pub fn deinit(self: *Client) void {
         std.crypto.secureZero(u8, &self.secret);
-        self.* = undefined;
     }
 
     pub fn call(self: *Client, method: []const u8, body: []const u8) !Reply {
