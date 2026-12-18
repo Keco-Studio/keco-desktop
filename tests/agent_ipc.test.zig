@@ -56,6 +56,28 @@ const UnixServer = struct {
         try writer.interface.writeAll(&oversized_header);
         try writer.interface.flush();
     }
+
+    fn serveTruncatedFrame(listener: *ipc.UnixListener, server_error: *?anyerror) void {
+        serveTruncated(listener) catch |err| {
+            server_error.* = err;
+        };
+    }
+
+    fn serveTruncated(listener: *ipc.UnixListener) !void {
+        const stream = try listener.accept();
+        defer stream.close(listener.io);
+        var read_buffer: [16 * 1024]u8 = undefined;
+        var write_buffer: [8]u8 = undefined;
+        var reader = stream.reader(listener.io, &read_buffer);
+        var writer = stream.writer(listener.io, &write_buffer);
+        const request = try ipc.readFrame(std.testing.allocator, &reader.interface);
+        defer std.testing.allocator.free(request);
+        var header: [4]u8 = undefined;
+        std.mem.writeInt(u32, &header, 8, .big);
+        try writer.interface.writeAll(&header);
+        try writer.interface.writeAll("short");
+        try writer.interface.flush();
+    }
 };
 
 const WindowsServer = if (builtin.os.tag == .windows) struct {
@@ -106,6 +128,28 @@ const WindowsServer = if (builtin.os.tag == .windows) struct {
         var oversized_header: [4]u8 = undefined;
         std.mem.writeInt(u32, &oversized_header, protocol.max_frame_bytes + 1, .big);
         try writer.interface.writeAll(&oversized_header);
+        try writer.interface.flush();
+    }
+
+    fn serveTruncatedFrame(listener: *ipc.WindowsListener, server_error: *?anyerror) void {
+        serveTruncated(listener) catch |err| {
+            server_error.* = err;
+        };
+    }
+
+    fn serveTruncated(listener: *ipc.WindowsListener) !void {
+        const file = try listener.accept();
+        defer listener.disconnect();
+        var read_buffer: [16 * 1024]u8 = undefined;
+        var write_buffer: [8]u8 = undefined;
+        var reader = file.readerStreaming(std.testing.io, &read_buffer);
+        var writer = file.writerStreaming(std.testing.io, &write_buffer);
+        const request = try ipc.readFrame(std.testing.allocator, &reader.interface);
+        defer std.testing.allocator.free(request);
+        var header: [4]u8 = undefined;
+        std.mem.writeInt(u32, &header, 8, .big);
+        try writer.interface.writeAll(&header);
+        try writer.interface.writeAll("short");
         try writer.interface.flush();
     }
 } else struct {};
@@ -223,7 +267,20 @@ test "unix client exchanges one bounded frame with the owner-only listener" {
     if (server_error) |err| return err;
 }
 
-test "unix client reports a missing socket and rejects an oversized response before allocation" {
+test "unix production client accepts only the default profile" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var socket_root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const socket_root = try std.fmt.bufPrint(&socket_root_buffer, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try std.testing.expectError(
+        error.InvalidProfile,
+        ipc.UnixClientConnection.connect(std.testing.allocator, std.testing.io, socket_root, "other"),
+    );
+}
+
+test "unix client reports a missing default socket" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
 
     var tmp = std.testing.tmpDir(.{});
@@ -232,10 +289,19 @@ test "unix client reports a missing socket and rejects an oversized response bef
     const socket_root = try std.fmt.bufPrint(&socket_root_buffer, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     try std.testing.expectError(
         error.FileNotFound,
-        ipc.UnixClientConnection.connect(std.testing.allocator, std.testing.io, socket_root, "missing"),
+        ipc.UnixClientConnection.connect(std.testing.allocator, std.testing.io, socket_root, "default"),
     );
+}
 
-    var listener = try ipc.UnixListener.open(std.testing.io, tmp.dir, socket_root, "oversized");
+test "unix client closes after an oversized response header" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var socket_root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const socket_root = try std.fmt.bufPrint(&socket_root_buffer, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    var listener = try ipc.UnixListener.open(std.testing.io, tmp.dir, socket_root, "default");
     defer listener.deinit();
     var server_error: ?anyerror = null;
     const thread = try std.Thread.spawn(.{}, UnixServer.serveOversizedHeader, .{ &listener, &server_error });
@@ -243,15 +309,45 @@ test "unix client reports a missing socket and rejects an oversized response bef
         std.testing.allocator,
         std.testing.io,
         socket_root,
-        "oversized",
+        "default",
     );
     defer connection.close();
     const request = try protocol.encode(std.testing.allocator, exchange_secret, 1, "skills.list", "{}");
     defer std.testing.allocator.free(request);
+    const transport = connection.transport();
     try std.testing.expectError(
         error.FrameTooLarge,
-        connection.transport().exchange(std.testing.failing_allocator, request),
+        transport.exchange(std.testing.failing_allocator, request),
     );
+    try std.testing.expectError(error.ConnectionClosed, transport.exchange(std.testing.allocator, request));
+
+    thread.join();
+    if (server_error) |err| return err;
+}
+
+test "unix client closes after a truncated response frame" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var socket_root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const socket_root = try std.fmt.bufPrint(&socket_root_buffer, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var listener = try ipc.UnixListener.open(std.testing.io, tmp.dir, socket_root, "default");
+    defer listener.deinit();
+    var server_error: ?anyerror = null;
+    const thread = try std.Thread.spawn(.{}, UnixServer.serveTruncatedFrame, .{ &listener, &server_error });
+    var connection = try ipc.UnixClientConnection.connect(
+        std.testing.allocator,
+        std.testing.io,
+        socket_root,
+        "default",
+    );
+    defer connection.close();
+    const request = try protocol.encode(std.testing.allocator, exchange_secret, 1, "skills.list", "{}");
+    defer std.testing.allocator.free(request);
+    const transport = connection.transport();
+    try std.testing.expectError(error.InvalidFrame, transport.exchange(std.testing.allocator, request));
+    try std.testing.expectError(error.ConnectionClosed, transport.exchange(std.testing.allocator, request));
 
     thread.join();
     if (server_error) |err| return err;
@@ -284,7 +380,21 @@ test "windows client exchanges one bounded frame with the protected named pipe" 
     if (server_error) |err| return err;
 }
 
-test "windows client reports a missing pipe and rejects an oversized response before allocation" {
+test "windows production client accepts only the default profile" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    try std.testing.expectError(
+        error.InvalidProfile,
+        ipc.WindowsClientConnection.connect(
+            std.testing.allocator,
+            std.testing.io,
+            "ignored-runtime-path",
+            "other",
+        ),
+    );
+}
+
+test "windows client reports a missing default pipe" {
     if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
 
     try std.testing.expectError(
@@ -293,11 +403,15 @@ test "windows client reports a missing pipe and rejects an oversized response be
             std.testing.allocator,
             std.testing.io,
             "ignored-runtime-path",
-            "missing",
+            "default",
         ),
     );
+}
 
-    var listener = try ipc.WindowsListener.open(std.testing.allocator, "oversized");
+test "windows client closes after an oversized response header" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    var listener = try ipc.WindowsListener.open(std.testing.allocator, "default");
     defer listener.deinit();
     var server_error: ?anyerror = null;
     const thread = try std.Thread.spawn(.{}, WindowsServer.serveOversizedHeader, .{ &listener, &server_error });
@@ -305,15 +419,41 @@ test "windows client reports a missing pipe and rejects an oversized response be
         std.testing.allocator,
         std.testing.io,
         "ignored-runtime-path",
-        "oversized",
+        "default",
     );
     defer connection.close();
     const request = try protocol.encode(std.testing.allocator, exchange_secret, 1, "skills.list", "{}");
     defer std.testing.allocator.free(request);
+    const transport = connection.transport();
     try std.testing.expectError(
         error.FrameTooLarge,
-        connection.transport().exchange(std.testing.failing_allocator, request),
+        transport.exchange(std.testing.failing_allocator, request),
     );
+    try std.testing.expectError(error.ConnectionClosed, transport.exchange(std.testing.allocator, request));
+
+    thread.join();
+    if (server_error) |err| return err;
+}
+
+test "windows client closes after a truncated response frame" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    var listener = try ipc.WindowsListener.open(std.testing.allocator, "default");
+    defer listener.deinit();
+    var server_error: ?anyerror = null;
+    const thread = try std.Thread.spawn(.{}, WindowsServer.serveTruncatedFrame, .{ &listener, &server_error });
+    var connection = try ipc.WindowsClientConnection.connect(
+        std.testing.allocator,
+        std.testing.io,
+        "ignored-runtime-path",
+        "default",
+    );
+    defer connection.close();
+    const request = try protocol.encode(std.testing.allocator, exchange_secret, 1, "skills.list", "{}");
+    defer std.testing.allocator.free(request);
+    const transport = connection.transport();
+    try std.testing.expectError(error.InvalidFrame, transport.exchange(std.testing.allocator, request));
+    try std.testing.expectError(error.ConnectionClosed, transport.exchange(std.testing.allocator, request));
 
     thread.join();
     if (server_error) |err| return err;

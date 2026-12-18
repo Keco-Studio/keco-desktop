@@ -102,6 +102,7 @@ pub const UnixClientConnection = struct {
         profile: []const u8,
     ) !UnixClientConnection {
         if (comptime builtin.os.tag == .windows) return error.UnsupportedPlatform;
+        if (!std.mem.eql(u8, profile, "default")) return error.InvalidProfile;
 
         var endpoint_buffer: [max_endpoint_name_bytes]u8 = undefined;
         const endpoint = try endpointName(.macos, profile, &endpoint_buffer);
@@ -140,8 +141,14 @@ pub const UnixClientConnection = struct {
         var write_buffer: [16 * 1024]u8 = undefined;
         var reader = self.stream.reader(self.io, &read_buffer);
         var writer = self.stream.writer(self.io, &write_buffer);
-        try writeFrame(&writer.interface, frame);
-        return readFrame(allocator, &reader.interface);
+        writeFrame(&writer.interface, frame) catch |err| {
+            self.close();
+            return err;
+        };
+        return readFrame(allocator, &reader.interface) catch |err| {
+            self.close();
+            return err;
+        };
     }
 
     fn closeTransport(context: *anyopaque) void {
@@ -163,6 +170,7 @@ pub const WindowsClientConnection = if (builtin.os.tag == .windows) struct {
         profile: []const u8,
     ) !WindowsClientConnection {
         const windows = std.os.windows;
+        if (!std.mem.eql(u8, profile, "default")) return error.InvalidProfile;
         var endpoint_buffer: [max_endpoint_name_bytes]u8 = undefined;
         const endpoint = try endpointName(.windows, profile, &endpoint_buffer);
         const endpoint_w = try std.unicode.utf8ToUtf16LeAllocZ(allocator, endpoint);
@@ -210,8 +218,14 @@ pub const WindowsClientConnection = if (builtin.os.tag == .windows) struct {
         var write_buffer: [16 * 1024]u8 = undefined;
         var reader = self.file.readerStreaming(self.io, &read_buffer);
         var writer = self.file.writerStreaming(self.io, &write_buffer);
-        try writeFrame(&writer.interface, frame);
-        return readFrame(allocator, &reader.interface);
+        writeFrame(&writer.interface, frame) catch |err| {
+            self.close();
+            return err;
+        };
+        return readFrame(allocator, &reader.interface) catch |err| {
+            self.close();
+            return err;
+        };
     }
 
     fn closeTransport(context: *anyopaque) void {
