@@ -10,6 +10,8 @@ const file_transfer = @import("file_transfer.zig");
 const ai_credentials = @import("ai_credentials.zig");
 const runtime_info = @import("runtime_info.zig");
 
+const runtime_version_stamp = "runtime-version=" ++ build_options.product_version ++ "\x00";
+
 pub const panic = std.debug.FullPanic(native_sdk.debug.capturePanic);
 
 const App = struct {
@@ -644,6 +646,7 @@ const startup_url = "https://keco-studio-main.vercel.app/projects?desktop=1";
 const failure_url = "https://keco-studio-main.vercel.app/?desktop=1&oauth_error=desktop_oauth_failed";
 
 pub fn main(init: std.process.Init) !void {
+    std.mem.doNotOptimizeAway(runtime_version_stamp);
     var app = App{ .io = init.io, .transfers = file_transfer.TransferManager.init(init.io) };
     try runner.runWithOptions(app.app(), .{
         .app_name = "Keco Studio",

@@ -18,10 +18,17 @@ function plistString(source, key) {
   return source.match(new RegExp(`<key>\\s*${escapedKey}\\s*</key>\\s*<string>([^<]*)</string>`))?.[1];
 }
 
-async function assertRuntimeBinaryVersion(binaryPath, expectedVersion) {
-  const binary = await readFile(binaryPath);
-  if (!binary.includes(Buffer.from(expectedVersion))) {
-    throw new Error(`Runtime binary version does not match: expected ${expectedVersion}`);
+async function assertBinaryVersion(binaryPath, expectedVersion, label) {
+  let binary;
+  try {
+    binary = await readFile(binaryPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw new Error(`${label} is missing`);
+    throw error;
+  }
+  const marker = Buffer.from(`runtime-version=${expectedVersion}\0`);
+  if (!binary.includes(marker)) {
+    throw new Error(`${label} version does not match: expected ${expectedVersion}`);
   }
 }
 
@@ -34,7 +41,16 @@ export async function verifyPackagedVersion(expectedVersion, platform, packagePa
   if (platform === 'windows') {
     const report = await readFile(path.join(packagePath, 'package-manifest.zon'), 'utf8');
     assertVersion('Package manifest version', packageManifestVersion(report), expectedVersion);
-    await assertRuntimeBinaryVersion(path.join(packagePath, 'bin', 'keco-studio.exe'), expectedVersion);
+    await assertBinaryVersion(
+      path.join(packagePath, 'bin', 'keco-studio.exe'),
+      expectedVersion,
+      'Runtime binary',
+    );
+    await assertBinaryVersion(
+      path.join(packagePath, 'bin', 'KecoAgent.exe'),
+      expectedVersion,
+      'Agent binary',
+    );
     return;
   }
 
@@ -50,9 +66,15 @@ export async function verifyPackagedVersion(expectedVersion, platform, packagePa
     'utf8',
   );
   assertVersion('Package manifest version', packageManifestVersion(report), expectedVersion);
-  await assertRuntimeBinaryVersion(
+  await assertBinaryVersion(
     path.join(packagePath, 'Contents', 'MacOS', 'keco-studio'),
     expectedVersion,
+    'Runtime binary',
+  );
+  await assertBinaryVersion(
+    path.join(packagePath, 'Contents', 'MacOS', 'KecoAgent'),
+    expectedVersion,
+    'Agent binary',
   );
 }
 

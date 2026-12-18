@@ -179,6 +179,7 @@ jobs:
         shell: pwsh
         run: |
           node node_modules/@native-sdk/cli/bin/native.js package --target windows --manifest "$env:GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio.exe --output release/windows
+          node scripts/stage-agent-package.mjs windows release/windows zig-out/bin/KecoAgent.exe
           if (!(Test-Path release/windows/bin/keco-studio.exe)) { throw 'Native SDK package is missing the executable' }
           if (!(Test-Path release/windows/bin/WebView2Loader.dll)) { throw 'Native SDK package is missing WebView2Loader.dll' }
           $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path release/windows/bin/keco-studio.exe))
@@ -238,9 +239,13 @@ jobs:
             fi
             rm -rf release
             mkdir -p release
-            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest "$GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --archive --signing adhoc --optimize ReleaseFast; then
+            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest "$GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --signing adhoc --optimize ReleaseFast; then
+              node scripts/stage-agent-package.mjs macos "release/Keco Studio.app" zig-out/bin/KecoAgent
+              codesign --force --sign - --timestamp=none "release/Keco Studio.app/Contents/MacOS/KecoAgent"
+              codesign --force --deep --sign - --timestamp=none "release/Keco Studio.app"
+              codesign --verify --deep --strict "release/Keco Studio.app"
               node scripts/verify-packaged-version.mjs "$PRODUCT_VERSION" macos "release/Keco Studio.app"
-              mv release/*.dmg "Keco-Studio-${PRODUCT_VERSION}-macos-x64.dmg"
+              hdiutil create -volname "Keco Studio" -srcfolder "release/Keco Studio.app" -ov -format UDZO "Keco-Studio-${PRODUCT_VERSION}-macos-x64.dmg"
               break
             fi
             if [ "$attempt" -eq 3 ]; then exit 1; fi
@@ -253,6 +258,7 @@ jobs:
           hdiutil attach "Keco-Studio-${PRODUCT_VERSION}-macos-x64.dmg" -nobrowse -readonly -mountpoint "$mount_point"
           trap 'hdiutil detach "$mount_point"' EXIT
           test "$(lipo -archs "$mount_point/Keco Studio.app/Contents/MacOS/keco-studio")" = "x86_64"
+          test "$(lipo -archs "$mount_point/Keco Studio.app/Contents/MacOS/KecoAgent")" = "x86_64"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos-x64
@@ -296,9 +302,13 @@ jobs:
             fi
             rm -rf release
             mkdir -p release
-            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest "$GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --archive --signing adhoc --optimize ReleaseFast; then
+            if node node_modules/@native-sdk/cli/bin/native.js package --target macos --manifest "$GENERATED_MANIFEST" --binary zig-out/bin/KecoStudio --output "release/Keco Studio.app" --signing adhoc --optimize ReleaseFast; then
+              node scripts/stage-agent-package.mjs macos "release/Keco Studio.app" zig-out/bin/KecoAgent
+              codesign --force --sign - --timestamp=none "release/Keco Studio.app/Contents/MacOS/KecoAgent"
+              codesign --force --deep --sign - --timestamp=none "release/Keco Studio.app"
+              codesign --verify --deep --strict "release/Keco Studio.app"
               node scripts/verify-packaged-version.mjs "$PRODUCT_VERSION" macos "release/Keco Studio.app"
-              mv release/*.dmg "Keco-Studio-${PRODUCT_VERSION}-macos-arm64.dmg"
+              hdiutil create -volname "Keco Studio" -srcfolder "release/Keco Studio.app" -ov -format UDZO "Keco-Studio-${PRODUCT_VERSION}-macos-arm64.dmg"
               break
             fi
             if [ "$attempt" -eq 3 ]; then exit 1; fi
@@ -311,6 +321,7 @@ jobs:
           hdiutil attach "Keco-Studio-${PRODUCT_VERSION}-macos-arm64.dmg" -nobrowse -readonly -mountpoint "$mount_point"
           trap 'hdiutil detach "$mount_point"' EXIT
           test "$(lipo -archs "$mount_point/Keco Studio.app/Contents/MacOS/keco-studio")" = "arm64"
+          test "$(lipo -archs "$mount_point/Keco Studio.app/Contents/MacOS/KecoAgent")" = "arm64"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos-arm64

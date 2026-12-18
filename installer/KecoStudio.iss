@@ -16,7 +16,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64
 OutputBaseFilename=Keco-Studio-Setup-{#AppVersion}-windows-x64
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "bin\KecoAgent.exe"; Flags: recursesubdirs ignoreversion
+Source: "{#SourceDir}\bin\KecoAgent.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#SourceDir}\WebView2Bootstrapper.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 [Icons]
 Name: "{autoprograms}\Keco Studio"; Filename: "{app}\bin\keco-studio.exe"; WorkingDir: "{app}\bin"; IconFilename: "{app}\app-icon.ico"
