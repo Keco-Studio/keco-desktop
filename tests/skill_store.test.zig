@@ -40,6 +40,47 @@ test "store initializes an empty durable registry and preserves committed skills
     try std.testing.expectEqual(types.InstalledStatus.ready, installed.skills[0].status);
 }
 
+test "store keeps its directories and durable control files owner-only" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root_path = try std.fmt.bufPrint(&root_path_buffer, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try std.Io.Dir.cwd().setFilePermissions(
+        std.testing.io,
+        root_path,
+        std.Io.File.Permissions.fromMode(0o755),
+        .{},
+    );
+
+    var subject = try store.Store.open(std.testing.allocator, std.testing.io, tmp.dir);
+    defer subject.deinit();
+    try subject.writeJournal(.{
+        .operation_id = "op-1",
+        .kind = .install,
+        .skill_id = "keco-create-map",
+        .target_version = "1.0.0",
+        .manifest_digest = digest(0x11),
+        .phase = .queued,
+        .staging_path = "staging/op-1",
+        .pre_registry_digest = digest(0x22),
+    });
+    var guard = try subject.acquireMutation();
+    defer guard.release();
+
+    const root_stat = try tmp.dir.stat(std.testing.io);
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), root_stat.permissions.toMode() & 0o777);
+    inline for (.{ "packages", "downloads", "staging" }) |name| {
+        const directory_stat = try tmp.dir.statFile(std.testing.io, name, .{});
+        try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), directory_stat.permissions.toMode() & 0o777);
+    }
+    inline for (.{ "installed.json", "install-journal.json", "mutation.lock" }) |name| {
+        const file_stat = try tmp.dir.statFile(std.testing.io, name, .{});
+        try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), file_stat.permissions.toMode() & 0o777);
+    }
+}
+
 test "version pin binds the active version and blocks removal until release" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

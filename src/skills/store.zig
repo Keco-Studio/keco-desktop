@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const types = @import("types");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -100,11 +101,20 @@ pub const Store = struct {
     pins: std.StringHashMapUnmanaged(u32) = .empty,
 
     pub fn open(allocator: std.mem.Allocator, io: std.Io, root: std.Io.Dir) !Store {
-        try root.createDirPath(io, "packages");
-        try root.createDirPath(io, "downloads");
-        try root.createDirPath(io, "staging");
+        try restrictDirectory(root, io, ".");
+        inline for (.{ "packages", "downloads", "staging" }) |name| {
+            _ = try root.createDirPathStatus(io, name, privateDirectoryPermissions());
+            try restrictDirectory(root, io, name);
+        }
         if (root.statFile(io, installed_file, .{})) |_| {} else |err| switch (err) {
             error.FileNotFound => try atomicWrite(root, io, installed_file, "{\"schemaVersion\":1,\"skills\":{}}"),
+            else => return err,
+        }
+        try restrictControlFile(root, io, installed_file);
+        if (root.statFile(io, journal_file, .{})) |_| {
+            try restrictControlFile(root, io, journal_file);
+        } else |err| switch (err) {
+            error.FileNotFound => {},
             else => return err,
         }
         var result = Store{ .allocator = allocator, .io = io, .root = root };
@@ -268,10 +278,13 @@ pub const Store = struct {
             .truncate = false,
             .lock = .exclusive,
             .lock_nonblocking = true,
+            .permissions = privateFilePermissions(),
         }) catch |err| switch (err) {
             error.WouldBlock => return error.OperationBusy,
             else => return err,
         };
+        errdefer file.close(self.io);
+        try restrictControlFile(self.root, self.io, "mutation.lock");
         return .{ .file = file, .io = self.io };
     }
 
@@ -375,7 +388,8 @@ pub const Store = struct {
         if (!safeComponent(operation_id)) return error.InvalidInternalPath;
         var parent_buffer: [256]u8 = undefined;
         const parent = try std.fmt.bufPrint(&parent_buffer, "packages/{s}", .{skill_id});
-        try self.root.createDirPath(self.io, parent);
+        _ = try self.root.createDirPathStatus(self.io, parent, privateDirectoryPermissions());
+        try restrictDirectory(self.root, self.io, parent);
         var source_buffer: [256]u8 = undefined;
         const source = try std.fmt.bufPrint(&source_buffer, "staging/{s}", .{operation_id});
         var destination_buffer: [256]u8 = undefined;
@@ -491,11 +505,34 @@ pub const VersionPin = struct {
 };
 
 fn atomicWrite(dir: std.Io.Dir, io: std.Io, path: []const u8, bytes: []const u8) !void {
-    var atomic = try dir.createFileAtomic(io, path, .{ .replace = true });
+    var atomic = try dir.createFileAtomic(io, path, .{
+        .replace = true,
+        .permissions = privateFilePermissions(),
+    });
     defer atomic.deinit(io);
     try atomic.file.writeStreamingAll(io, bytes);
     try atomic.file.sync(io);
     try atomic.replace(io);
+}
+
+fn privateFilePermissions() std.Io.File.Permissions {
+    if (builtin.os.tag == .windows) return .default_file;
+    return .fromMode(0o600);
+}
+
+fn privateDirectoryPermissions() std.Io.File.Permissions {
+    if (builtin.os.tag == .windows) return .default_dir;
+    return .fromMode(0o700);
+}
+
+fn restrictDirectory(dir: std.Io.Dir, io: std.Io, path: []const u8) !void {
+    if (builtin.os.tag == .windows) return;
+    try dir.setFilePermissions(io, path, privateDirectoryPermissions(), .{});
+}
+
+fn restrictControlFile(dir: std.Io.Dir, io: std.Io, path: []const u8) !void {
+    if (builtin.os.tag == .windows) return;
+    try dir.setFilePermissions(io, path, privateFilePermissions(), .{});
 }
 
 fn validateRecord(record: RecordInput) !void {

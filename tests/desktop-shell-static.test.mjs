@@ -223,7 +223,7 @@ test('desktop release workflow is owned at the repository root', () => {
   assert.match(workflow, /zig build -Dtarget=x86_64-macos -Dplatform=macos -Doptimize=ReleaseFast/);
   assert.match(workflow, /zig build -Dtarget=aarch64-macos -Dplatform=macos -Doptimize=ReleaseFast/);
   assert.match(workflow, /hdiutil detach -quiet -force "\$mount_point" \|\| true/);
-  assert.equal((build.match(/\.win32_manifest = nativeSdkPath\(b, native_sdk_path, "assets\/native-sdk\.manifest"\);/g) ?? []).length, 2);
+  assert.equal((build.match(/\.win32_manifest = nativeSdkPath\(b, native_sdk_path, "assets\/native-sdk\.manifest"\);/g) ?? []).length, 3);
   assert.match(workflow, /-Dsupabase-anon-key="\$\{\{ secrets\.NEXT_PUBLIC_SUPABASE_ANON_KEY \}\}"/);
   assert.equal((workflow.match(/zig build test /g) ?? []).length, 3);
 });

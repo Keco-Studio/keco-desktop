@@ -2,7 +2,7 @@ const std = @import("std");
 
 const PlatformOption = enum {
     auto,
-    @"null",
+    null,
     macos,
     linux,
     windows,
@@ -32,8 +32,9 @@ const PackageTarget = enum {
     linux,
 };
 
-const default_native_sdk_path ="node_modules/@native-sdk/cli";
+const default_native_sdk_path = "node_modules/@native-sdk/cli";
 const app_exe_name = "KecoStudio";
+const agent_exe_name = "KecoAgent";
 
 pub fn build(b: *std.Build) void {
     const target = nativeSdkTarget(b);
@@ -65,7 +66,7 @@ pub fn build(b: *std.Build) void {
     }
     const package_optimize_name = @tagName(package_optimize);
     const selected_platform: PlatformOption = switch (platform_option) {
-        .auto => if (target.result.os.tag == .macos) .macos else if (target.result.os.tag == .linux) .linux else if (target.result.os.tag == .windows) .windows else .@"null",
+        .auto => if (target.result.os.tag == .macos) .macos else if (target.result.os.tag == .linux) .linux else if (target.result.os.tag == .windows) .windows else .null,
         else => platform_option,
     };
     if (selected_platform == .macos and target.result.os.tag != .macos) {
@@ -97,7 +98,7 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "platform", switch (selected_platform) {
         .auto => unreachable,
-        .@"null" => "null",
+        .null => "null",
         .macos => "macos",
         .linux => "linux",
         .windows => "windows",
@@ -154,6 +155,11 @@ pub fn build(b: *std.Build) void {
     linkPlatform(b, target, app_mod, exe, selected_platform, web_engine, web_layer, native_sdk_path, cef_dir, cef_auto_install);
     b.installArtifact(exe);
 
+    const agent_exe = addAgentExecutable(b, target, optimize, options_mod, native_sdk_path);
+    b.installArtifact(agent_exe);
+    const agent_step = b.step("agent", "Build the native Agent Host");
+    agent_step.dependOn(&agent_exe.step);
+
     const run = b.addRunArtifact(exe);
     addCefRuntimeRunFiles(b, target, run, exe, web_engine, cef_dir);
     addWebView2RuntimeRunFiles(b, target, run, web_engine, web_layer, native_sdk_path);
@@ -199,6 +205,18 @@ pub fn build(b: *std.Build) void {
         break :pkg built;
     };
 
+    const package_agent_exe = if (package_optimize == optimize)
+        agent_exe
+    else
+        addAgentExecutable(b, target, package_optimize, options_mod, native_sdk_path);
+    const package_output = b.fmt("zig-out/package/{s}-{s}-{s}-{s}{s}", .{
+        app_exe_name,
+        product_version,
+        @tagName(package_target),
+        package_optimize_name,
+        packageSuffix(package_target),
+    });
+
     const package = b.addSystemCommand(&.{
         "native",
         "package",
@@ -209,7 +227,7 @@ pub fn build(b: *std.Build) void {
         "--optimize",
         package_optimize_name,
         "--output",
-        b.fmt("zig-out/package/{s}-{s}-{s}-{s}{s}", .{ app_exe_name, product_version, @tagName(package_target), package_optimize_name, packageSuffix(package_target) }),
+        package_output,
         "--binary",
     });
     // The CLI resolves SDK-owned package inputs (the vendored WebView2
@@ -230,7 +248,19 @@ pub fn build(b: *std.Build) void {
     if (app_config.updates_enabled and package_target == .macos and b.graph.host.result.os.tag == .macos) package.addArg("--update-archive");
     package.step.dependOn(&package_exe.step);
     const package_step = b.step("package", "Create a local package artifact");
-    package_step.dependOn(&package.step);
+    if (package_target == .windows or package_target == .macos) {
+        const stage_agent = b.addSystemCommand(&.{
+            "node",
+            "scripts/stage-agent-package.mjs",
+            @tagName(package_target),
+            package_output,
+        });
+        stage_agent.addFileArg(package_agent_exe.getEmittedBin());
+        stage_agent.step.dependOn(&package.step);
+        package_step.dependOn(&stage_agent.step);
+    } else {
+        package_step.dependOn(&package.step);
+    }
 
     // This target runs Keco Desktop's own unit suites below. The Native SDK
     // owns its framework test graph; importing its test root here would also
@@ -336,6 +366,115 @@ pub fn build(b: *std.Build) void {
     skill_installer_tests_mod.addImport("store", skill_store_mod);
     const skill_installer_tests = b.addTest(.{ .root_module = skill_installer_tests_mod });
     test_step.dependOn(&b.addRunArtifact(skill_installer_tests).step);
+
+    const agent_protocol_mod = localModule(b, target, optimize, "src/agent/protocol.zig");
+    const agent_protocol_tests_mod = localModule(b, target, optimize, "tests/agent_protocol.test.zig");
+    agent_protocol_tests_mod.addImport("protocol", agent_protocol_mod);
+    const agent_protocol_tests = b.addTest(.{ .root_module = agent_protocol_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_protocol_tests).step);
+
+    const agent_host_mod = localModule(b, target, optimize, "src/agent/host.zig");
+    agent_host_mod.addImport("protocol", agent_protocol_mod);
+    const agent_host_tests_mod = localModule(b, target, optimize, "tests/agent_host.test.zig");
+    agent_host_tests_mod.addImport("host", agent_host_mod);
+    agent_host_tests_mod.addImport("protocol", agent_protocol_mod);
+    const agent_host_tests = b.addTest(.{ .root_module = agent_host_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_host_tests).step);
+
+    const agent_ipc_mod = localModule(b, target, optimize, "src/agent/ipc.zig");
+    agent_ipc_mod.addImport("protocol", agent_protocol_mod);
+    const agent_ipc_tests_mod = localModule(b, target, optimize, "tests/agent_ipc.test.zig");
+    agent_ipc_tests_mod.addImport("ipc", agent_ipc_mod);
+    agent_ipc_tests_mod.addImport("protocol", agent_protocol_mod);
+    const agent_ipc_tests = b.addTest(.{ .root_module = agent_ipc_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_ipc_tests).step);
+
+    const agent_data_path_mod = localModule(b, target, optimize, "src/agent/data_path.zig");
+    const agent_data_path_tests_mod = localModule(b, target, optimize, "tests/agent_data_path.test.zig");
+    agent_data_path_tests_mod.link_libc = true;
+    agent_data_path_tests_mod.addImport("data_path", agent_data_path_mod);
+    const agent_data_path_tests = b.addTest(.{ .root_module = agent_data_path_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_data_path_tests).step);
+
+    const agent_service_mod = localModule(b, target, optimize, "src/agent/service.zig");
+    agent_service_mod.addImport("host", agent_host_mod);
+    agent_service_mod.addImport("installer", skill_installer_mod);
+    agent_service_mod.addImport("store", skill_store_mod);
+    const agent_service_tests_mod = localModule(b, target, optimize, "tests/agent_service.test.zig");
+    agent_service_tests_mod.addImport("service", agent_service_mod);
+    agent_service_tests_mod.addImport("host", agent_host_mod);
+    agent_service_tests_mod.addImport("installer", skill_installer_mod);
+    agent_service_tests_mod.addImport("store", skill_store_mod);
+    const agent_service_tests = b.addTest(.{ .root_module = agent_service_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_service_tests).step);
+
+    const native_installer_acceptance_mod = localModule(b, target, optimize, "tests/native_skill_installer_acceptance.test.zig");
+    native_installer_acceptance_mod.addImport("archive", skill_archive_mod);
+    native_installer_acceptance_mod.addImport("catalog", skill_catalog_mod);
+    native_installer_acceptance_mod.addImport("host", agent_host_mod);
+    native_installer_acceptance_mod.addImport("installer", skill_installer_mod);
+    native_installer_acceptance_mod.addImport("protocol", agent_protocol_mod);
+    native_installer_acceptance_mod.addImport("service", agent_service_mod);
+    native_installer_acceptance_mod.addImport("store", skill_store_mod);
+    native_installer_acceptance_mod.addImport("types", skill_types_mod);
+    native_installer_acceptance_mod.addImport("verifier", skill_verifier_mod);
+    native_installer_acceptance_mod.addIncludePath(b.path("third_party/miniz"));
+    native_installer_acceptance_mod.addCSourceFile(.{ .file = b.path("third_party/miniz/miniz.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    native_installer_acceptance_mod.addCSourceFile(.{ .file = b.path("src/skills/miniz_bridge.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME", "-DKECO_MINIZ_TEST_WRITER" } });
+    native_installer_acceptance_mod.link_libc = true;
+    const native_installer_acceptance = b.addTest(.{ .root_module = native_installer_acceptance_mod });
+    test_step.dependOn(&b.addRunArtifact(native_installer_acceptance).step);
+}
+
+fn addAgentExecutable(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    options_mod: *std.Build.Module,
+    native_sdk_path: []const u8,
+) *std.Build.Step.Compile {
+    const protocol_mod = localModule(b, target, optimize, "src/agent/protocol.zig");
+    const data_path_mod = localModule(b, target, optimize, "src/agent/data_path.zig");
+    const host_mod = localModule(b, target, optimize, "src/agent/host.zig");
+    host_mod.addImport("protocol", protocol_mod);
+    const ipc_mod = localModule(b, target, optimize, "src/agent/ipc.zig");
+    ipc_mod.addImport("protocol", protocol_mod);
+    const types_mod = localModule(b, target, optimize, "src/skills/types.zig");
+    const store_mod = localModule(b, target, optimize, "src/skills/store.zig");
+    store_mod.addImport("types", types_mod);
+    const installer_mod = localModule(b, target, optimize, "src/skills/installer.zig");
+    installer_mod.addImport("store", store_mod);
+    installer_mod.addImport("types", types_mod);
+    const service_mod = localModule(b, target, optimize, "src/agent/service.zig");
+    service_mod.addImport("host", host_mod);
+    service_mod.addImport("installer", installer_mod);
+    service_mod.addImport("store", store_mod);
+    const main_mod = localModule(b, target, optimize, "src/agent_main.zig");
+    main_mod.addImport("build_options", options_mod);
+    main_mod.addImport("data_path", data_path_mod);
+    main_mod.addImport("host", host_mod);
+    main_mod.addImport("ipc", ipc_mod);
+    main_mod.addImport("installer", installer_mod);
+    main_mod.addImport("protocol", protocol_mod);
+    main_mod.addImport("service", service_mod);
+    main_mod.addImport("store", store_mod);
+    const agent_exe = b.addExecutable(.{
+        .name = agent_exe_name,
+        .root_module = main_mod,
+        .use_llvm = useLlvmWorkaround(target),
+    });
+    if (target.result.os.tag == .windows and optimize != .Debug) {
+        agent_exe.subsystem = .windows;
+    }
+    if (target.result.os.tag == .windows) {
+        agent_exe.win32_manifest = nativeSdkPath(b, native_sdk_path, "assets/native-sdk.manifest");
+        main_mod.linkSystemLibrary("advapi32", .{});
+        main_mod.linkSystemLibrary("ole32", .{});
+        main_mod.linkSystemLibrary("shell32", .{});
+    } else {
+        main_mod.link_libc = true;
+    }
+    return agent_exe;
 }
 
 // Zig 0.16.0's self-hosted x86_64 backend miscompiles the SysV C
@@ -470,7 +609,7 @@ fn nativeSdkModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
 }
 
 fn sqliteMigrationsSource(b: *std.Build, native_sdk_path: []const u8) std.Build.LazyPath {
-    const generate = b.addSystemCommand(&.{ "node" });
+    const generate = b.addSystemCommand(&.{"node"});
     generate.addFileArg(nativeSdkPath(b, native_sdk_path, "build/ts_run.mjs"));
     generate.addFileArg(nativeSdkPath(b, native_sdk_path, "packages/core/src/sqlite_cli.ts"));
     generate.addArg("--src");
@@ -615,7 +754,7 @@ fn linkPlatform(b: *std.Build, target: std.Build.ResolvedTarget, app_mod: *std.B
                 // turns on the host's embedded-WebView layer; the host
                 // fails the compile by design if it cannot be found.
                 app_mod.addIncludePath(nativeSdkPath(b, native_sdk_path, "third_party/webview2/include"));
-                app_mod.addCSourceFile(.{ .file = nativeSdkPath(b, native_sdk_path, "src/platform/windows/webview2_host.cpp"), .flags = &.{ "-std=c++17" } });
+                app_mod.addCSourceFile(.{ .file = nativeSdkPath(b, native_sdk_path, "src/platform/windows/webview2_host.cpp"), .flags = &.{"-std=c++17"} });
                 // WebView2Loader.dll rides next to the installed app
                 // executable: the host loads it at runtime to discover
                 // the machine's WebView2 runtime. Canvas apps never
@@ -655,7 +794,7 @@ fn linkPlatform(b: *std.Build, target: std.Build.ResolvedTarget, app_mod: *std.B
                 app_mod.addLibraryPath(b.path(b.fmt("{s}/Release", .{cef_dir})));
             },
         }
-        app_mod.addCSourceFile(.{ .file = nativeSdkPath(b, native_sdk_path, "src/platform/windows/gpu_surface_renderer.cpp"), .flags = &.{ "-std=c++17" } });
+        app_mod.addCSourceFile(.{ .file = nativeSdkPath(b, native_sdk_path, "src/platform/windows/gpu_surface_renderer.cpp"), .flags = &.{"-std=c++17"} });
         app_mod.linkSystemLibrary("c", .{});
         app_mod.linkSystemLibrary("c++", .{});
         app_mod.linkSystemLibrary("user32", .{});
@@ -705,20 +844,23 @@ fn addWebView2RuntimeRunFiles(b: *std.Build, target: std.Build.ResolvedTarget, r
 fn addCefRuntimeRunFiles(b: *std.Build, target: std.Build.ResolvedTarget, run: *std.Build.Step.Run, exe: *std.Build.Step.Compile, web_engine: WebEngineOption, cef_dir: []const u8) void {
     if (web_engine != .chromium) return;
     if (target.result.os.tag != .macos) return;
-    const copy = b.addSystemCommand(&.{ "sh", "-c", b.fmt(
-        \\set -e
-        \\exe="$0"
-        \\exe_dir="$(dirname "$exe")"
-        \\rm -rf "zig-out/Frameworks/Chromium Embedded Framework.framework" "zig-out/bin/Frameworks/Chromium Embedded Framework.framework" ".zig-cache/o/Frameworks/Chromium Embedded Framework.framework" &&
-        \\mkdir -p "zig-out/Frameworks" "zig-out/bin/Frameworks" ".zig-cache/o/Frameworks" "$exe_dir" &&
-        \\cp -R "{s}/Release/Chromium Embedded Framework.framework" "zig-out/Frameworks/" &&
-        \\cp -R "{s}/Release/Chromium Embedded Framework.framework" "zig-out/bin/Frameworks/" &&
-        \\cp -R "{s}/Release/Chromium Embedded Framework.framework" ".zig-cache/o/Frameworks/" &&
-        \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/libEGL.dylib" "$exe_dir/" &&
-        \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/libGLESv2.dylib" "$exe_dir/" &&
-        \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/libvk_swiftshader.dylib" "$exe_dir/" &&
-        \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/vk_swiftshader_icd.json" "$exe_dir/"
-    , .{ cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir }) });
+    const copy = b.addSystemCommand(&.{
+        "sh", "-c",
+        b.fmt(
+            \\set -e
+            \\exe="$0"
+            \\exe_dir="$(dirname "$exe")"
+            \\rm -rf "zig-out/Frameworks/Chromium Embedded Framework.framework" "zig-out/bin/Frameworks/Chromium Embedded Framework.framework" ".zig-cache/o/Frameworks/Chromium Embedded Framework.framework" &&
+            \\mkdir -p "zig-out/Frameworks" "zig-out/bin/Frameworks" ".zig-cache/o/Frameworks" "$exe_dir" &&
+            \\cp -R "{s}/Release/Chromium Embedded Framework.framework" "zig-out/Frameworks/" &&
+            \\cp -R "{s}/Release/Chromium Embedded Framework.framework" "zig-out/bin/Frameworks/" &&
+            \\cp -R "{s}/Release/Chromium Embedded Framework.framework" ".zig-cache/o/Frameworks/" &&
+            \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/libEGL.dylib" "$exe_dir/" &&
+            \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/libGLESv2.dylib" "$exe_dir/" &&
+            \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/libvk_swiftshader.dylib" "$exe_dir/" &&
+            \\cp "{s}/Release/Chromium Embedded Framework.framework/Libraries/vk_swiftshader_icd.json" "$exe_dir/"
+        , .{ cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir }),
+    });
     copy.addFileArg(exe.getEmittedBin());
     run.step.dependOn(&copy.step);
 }
@@ -726,37 +868,37 @@ fn addCefRuntimeRunFiles(b: *std.Build, target: std.Build.ResolvedTarget, run: *
 fn addCefCheck(b: *std.Build, target: std.Build.ResolvedTarget, cef_dir: []const u8) *std.Build.Step.Run {
     const script = switch (target.result.os.tag) {
         .macos => b.fmt(
-        \\test -f "{s}/include/cef_app.h" &&
-        \\test -d "{s}/Release/Chromium Embedded Framework.framework" &&
-        \\test -f "{s}/libcef_dll_wrapper/libcef_dll_wrapper.a" || {{
-        \\  echo "missing CEF dependency for -Dweb-engine=chromium" >&2
-        \\  echo "Expected:" >&2
-        \\  echo "  {s}/include/cef_app.h" >&2
-        \\  echo "  {s}/Release/Chromium Embedded Framework.framework" >&2
-        \\  echo "  {s}/libcef_dll_wrapper/libcef_dll_wrapper.a" >&2
-        \\  echo "Fix with: native cef install --dir {s}" >&2
-        \\  echo "Or rerun with: -Dcef-auto-install=true" >&2
-        \\  echo "Pass -Dcef-dir=/path/to/cef if your bundle lives elsewhere." >&2
-        \\  exit 1
-        \\}}
+            \\test -f "{s}/include/cef_app.h" &&
+            \\test -d "{s}/Release/Chromium Embedded Framework.framework" &&
+            \\test -f "{s}/libcef_dll_wrapper/libcef_dll_wrapper.a" || {{
+            \\  echo "missing CEF dependency for -Dweb-engine=chromium" >&2
+            \\  echo "Expected:" >&2
+            \\  echo "  {s}/include/cef_app.h" >&2
+            \\  echo "  {s}/Release/Chromium Embedded Framework.framework" >&2
+            \\  echo "  {s}/libcef_dll_wrapper/libcef_dll_wrapper.a" >&2
+            \\  echo "Fix with: native cef install --dir {s}" >&2
+            \\  echo "Or rerun with: -Dcef-auto-install=true" >&2
+            \\  echo "Pass -Dcef-dir=/path/to/cef if your bundle lives elsewhere." >&2
+            \\  exit 1
+            \\}}
         , .{ cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir, cef_dir }),
         .linux => b.fmt(
-        \\test -f "{s}/include/cef_app.h" &&
-        \\test -f "{s}/Release/libcef.so" &&
-        \\test -f "{s}/libcef_dll_wrapper/libcef_dll_wrapper.a" || {{
-        \\  echo "missing CEF dependency for -Dweb-engine=chromium" >&2
-        \\  echo "Fix with: native cef install --dir {s}" >&2
-        \\  exit 1
-        \\}}
+            \\test -f "{s}/include/cef_app.h" &&
+            \\test -f "{s}/Release/libcef.so" &&
+            \\test -f "{s}/libcef_dll_wrapper/libcef_dll_wrapper.a" || {{
+            \\  echo "missing CEF dependency for -Dweb-engine=chromium" >&2
+            \\  echo "Fix with: native cef install --dir {s}" >&2
+            \\  exit 1
+            \\}}
         , .{ cef_dir, cef_dir, cef_dir, cef_dir }),
         .windows => b.fmt(
-        \\test -f "{s}/include/cef_app.h" &&
-        \\test -f "{s}/Release/libcef.dll" &&
-        \\test -f "{s}/libcef_dll_wrapper/libcef_dll_wrapper.lib" || {{
-        \\  echo "missing CEF dependency for -Dweb-engine=chromium" >&2
-        \\  echo "Fix with: native cef install --dir {s}" >&2
-        \\  exit 1
-        \\}}
+            \\test -f "{s}/include/cef_app.h" &&
+            \\test -f "{s}/Release/libcef.dll" &&
+            \\test -f "{s}/libcef_dll_wrapper/libcef_dll_wrapper.lib" || {{
+            \\  echo "missing CEF dependency for -Dweb-engine=chromium" >&2
+            \\  echo "Fix with: native cef install --dir {s}" >&2
+            \\  exit 1
+            \\}}
         , .{ cef_dir, cef_dir, cef_dir, cef_dir }),
         else => "echo unsupported CEF target >&2; exit 1",
     };
