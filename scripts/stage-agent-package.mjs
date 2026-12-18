@@ -15,8 +15,28 @@ export async function stageAgentBinary(platform, packagePath, agentBinaryPath) {
   return destination;
 }
 
+export async function stageAgentRunSibling(platform, desktopBinaryPath, agentBinaryPath) {
+  if (!['windows', 'macos', 'linux'].includes(platform)) {
+    throw new Error(`Platform must be windows, macos, or linux: ${platform}`);
+  }
+  const destination = path.join(path.dirname(desktopBinaryPath), platform === 'windows' ? 'KecoAgent.exe' : 'KecoAgent');
+  await copyFile(agentBinaryPath, destination);
+  if (platform !== 'windows') await chmod(destination, 0o755);
+  return destination;
+}
+
 async function main() {
-  const [platform, packagePath, agentBinaryPath] = process.argv.slice(2);
+  const [mode, firstPath, secondPath, thirdPath] = process.argv.slice(2);
+  if (mode === '--run-sibling') {
+    if (!thirdPath) {
+      throw new Error('Usage: stage-agent-package.mjs --run-sibling <windows|macos|linux> <desktop-binary> <agent-binary>');
+    }
+    await stageAgentRunSibling(firstPath, secondPath, thirdPath);
+    return;
+  }
+  const platform = mode;
+  const packagePath = firstPath;
+  const agentBinaryPath = secondPath;
   if (!agentBinaryPath) {
     throw new Error('Usage: stage-agent-package.mjs <windows|macos> <package-path> <agent-binary>');
   }

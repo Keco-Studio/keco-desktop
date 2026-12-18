@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const runner = @import("runner");
 const native_sdk = @import("native_sdk");
+const agent_supervisor_module = @import("agent_supervisor");
 const oauth = @import("oauth.zig");
 const config = @import("config.zig");
 const url_policy = @import("url_policy.zig");
@@ -14,9 +15,25 @@ const runtime_version_stamp = "runtime-version=" ++ build_options.product_versio
 
 pub const panic = std.debug.FullPanic(native_sdk.debug.capturePanic);
 
+const AgentStartupFailure = enum {
+    backend_init,
+    supervisor_start,
+
+    fn diagnostic(self: AgentStartupFailure) anyerror {
+        return switch (self) {
+            .backend_init => error.AgentBackendInitFailed,
+            .supervisor_start => error.AgentSupervisorStartFailed,
+        };
+    }
+};
+
 const App = struct {
+    allocator: std.mem.Allocator,
     io: std.Io,
     runtime: ?*native_sdk.Runtime = null,
+    agent_backend: ?*agent_supervisor_module.NativeBackend = null,
+    agent_supervisor: ?*agent_supervisor_module.Supervisor = null,
+    agent_start_failure: ?AgentStartupFailure = null,
     oauth_active: bool = false,
     oauth_worker: ?*OAuthWorker = null,
     source_mode: enum { startup, handoff, failure } = .startup,
@@ -389,6 +406,44 @@ const App = struct {
         self.oauth_worker = worker;
     }
 
+    fn startAgent(self: *App) void {
+        const backend = self.allocator.create(agent_supervisor_module.NativeBackend) catch {
+            self.agent_start_failure = .backend_init;
+            return;
+        };
+        backend.* = agent_supervisor_module.NativeBackend.init(self.allocator, self.io) catch {
+            self.allocator.destroy(backend);
+            self.agent_start_failure = .backend_init;
+            return;
+        };
+        self.agent_backend = backend;
+
+        const supervisor = self.allocator.create(agent_supervisor_module.Supervisor) catch {
+            self.agent_start_failure = .supervisor_start;
+            self.stopAgent();
+            return;
+        };
+        supervisor.* = agent_supervisor_module.Supervisor.init(self.allocator, self.io, backend.interface());
+        self.agent_supervisor = supervisor;
+        supervisor.start() catch {
+            self.agent_start_failure = .supervisor_start;
+            self.stopAgent();
+        };
+    }
+
+    fn stopAgent(self: *App) void {
+        if (self.agent_supervisor) |supervisor| {
+            supervisor.deinit();
+            self.allocator.destroy(supervisor);
+            self.agent_supervisor = null;
+        }
+        if (self.agent_backend) |backend| {
+            backend.deinit();
+            self.allocator.destroy(backend);
+            self.agent_backend = null;
+        }
+    }
+
     fn event(context: *anyopaque, runtime: *native_sdk.Runtime, event_value: native_sdk.Event) !void {
         if (event_value != .effects_wake) return;
         const self: *App = @ptrCast(@alignCast(context));
@@ -398,6 +453,7 @@ const App = struct {
     fn stop(context: *anyopaque, runtime: *native_sdk.Runtime) !void {
         _ = runtime;
         const self: *App = @ptrCast(@alignCast(context));
+        self.stopAgent();
         self.cancelOAuthWorker();
         self.transfers.deinit();
         self.credentials.deinit();
@@ -450,6 +506,10 @@ const App = struct {
     fn runtimeReady(context: *anyopaque, runtime: *native_sdk.Runtime) void {
         const self: *App = @ptrCast(@alignCast(context));
         self.runtime = runtime;
+        if (self.agent_start_failure) |failure| {
+            runtime.recordDispatchError("agent_start", failure.diagnostic());
+            self.agent_start_failure = null;
+        }
     }
 };
 
@@ -647,7 +707,13 @@ const failure_url = "https://keco-studio-main.vercel.app/?desktop=1&oauth_error=
 
 pub fn main(init: std.process.Init) !void {
     std.mem.doNotOptimizeAway(runtime_version_stamp);
-    var app = App{ .io = init.io, .transfers = file_transfer.TransferManager.init(init.io) };
+    var app = App{
+        .allocator = init.gpa,
+        .io = init.io,
+        .transfers = file_transfer.TransferManager.init(init.io),
+    };
+    app.startAgent();
+    defer app.stopAgent();
     try runner.runWithOptions(app.app(), .{
         .app_name = "Keco Studio",
         .window_title = "Keco Studio",

@@ -46,11 +46,16 @@ pub fn main(init: std.process.Init) !void {
     try validateProcessContract(init);
 
     var secret_buffer: [64]u8 = undefined;
-    var secret_reader = std.Io.File.stdin().readerStreaming(init.io, &secret_buffer);
-    var secret = try ipc.readInheritedSecret(&secret_reader.interface);
+    var secret = try ipc.readInheritedSecretFile(init.io, std.Io.File.stdin(), &secret_buffer);
     defer std.crypto.secureZero(u8, &secret);
 
-    const data_path = try data_path_module.resolve(init.gpa);
+    const data_path = if (build_options.agent_test_data_path) blk: {
+        const injected = init.environ_map.get("KECO_AGENT_TEST_DATA_PATH") orelse
+            return error.DataDirectoryUnavailable;
+        if (injected.len == 0 or std.mem.indexOfScalar(u8, injected, 0) != null)
+            return error.DataDirectoryUnavailable;
+        break :blk try init.gpa.dupe(u8, injected);
+    } else try data_path_module.resolve(init.gpa);
     defer init.gpa.free(data_path);
     var skills_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const skills_path = try std.fmt.bufPrint(&skills_path_buffer, "{s}/skills", .{data_path});
