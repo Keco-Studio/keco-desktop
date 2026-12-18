@@ -462,6 +462,15 @@ pub fn build(b: *std.Build) void {
     native_installer_acceptance_mod.link_libc = true;
     const native_installer_acceptance = b.addTest(.{ .root_module = native_installer_acceptance_mod });
     test_step.dependOn(&b.addRunArtifact(native_installer_acceptance).step);
+
+    const agent_lifecycle_acceptance_mod = localModule(b, target, optimize, "tests/agent_lifecycle_acceptance.test.zig");
+    agent_lifecycle_acceptance_mod.addImport("agent_client", agent_client_mod);
+    agent_lifecycle_acceptance_mod.addImport("agent_supervisor", agent_supervisor_mod);
+    agent_lifecycle_acceptance_mod.addImport("host", agent_host_mod);
+    agent_lifecycle_acceptance_mod.addImport("ipc", agent_supervisor_ipc_mod);
+    agent_lifecycle_acceptance_mod.addImport("protocol", agent_protocol_mod);
+    const agent_lifecycle_acceptance = b.addTest(.{ .root_module = agent_lifecycle_acceptance_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_lifecycle_acceptance).step);
 }
 
 fn agentSupervisorModule(
