@@ -4,6 +4,7 @@ const build_options = @import("build_options");
 const runner = @import("runner");
 const native_sdk = @import("native_sdk");
 const agent_supervisor_module = @import("agent_supervisor");
+const agent_status = @import("agent_status");
 const oauth = @import("oauth.zig");
 const config = @import("config.zig");
 const url_policy = @import("url_policy.zig");
@@ -41,7 +42,7 @@ const App = struct {
     handoff_len: usize = 0,
     transfers: file_transfer.TransferManager,
     credentials: ai_credentials.Manager = .{},
-    bridge_handlers: [10]native_sdk.bridge.AsyncHandler = undefined,
+    bridge_handlers: [11]native_sdk.bridge.AsyncHandler = undefined,
 
     fn app(self: *@This()) native_sdk.App {
         return .{
@@ -68,6 +69,11 @@ const App = struct {
                 .name = "desktop.get_runtime_info",
                 .context = self,
                 .invoke_fn = getRuntimeInfo,
+            },
+            .{
+                .name = "desktop.get_agent_status",
+                .context = self,
+                .invoke_fn = getAgentStatus,
             },
             .{
                 .name = "desktop.begin_google_oauth",
@@ -128,6 +134,35 @@ const App = struct {
         const response = runtime_info.init(build_options.product_version, build_options.platform, builtin.cpu.arch);
         const json = try runtime_info.serialize(response, &output);
         try responder.success(invocation.request.id, json);
+    }
+
+    fn getAgentStatus(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        if (!std.mem.eql(u8, invocation.request.payload, "{}")) return error.InvalidPayload;
+        const self: *App = @ptrCast(@alignCast(context));
+        const supervisor = self.agent_supervisor orelse {
+            try responder.success(invocation.request.id, agent_status.unavailable(.agent_unavailable));
+            return;
+        };
+
+        var reply = supervisor.call("skills.list", "{}") catch {
+            try responder.success(invocation.request.id, agent_status.unavailable(.agent_unavailable));
+            return;
+        };
+        defer reply.deinit(self.allocator);
+
+        const agent_json = switch (reply) {
+            .success => |body| body,
+            .failure => {
+                try responder.success(invocation.request.id, agent_status.unavailable(.agent_unavailable));
+                return;
+            },
+        };
+        const public_json = agent_status.mapAgentReply(self.allocator, agent_json) catch {
+            try responder.success(invocation.request.id, agent_status.unavailable(.invalid_agent_response));
+            return;
+        };
+        defer self.allocator.free(public_json);
+        try responder.success(invocation.request.id, public_json);
     }
 
     fn beginGoogleOAuth(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
@@ -684,6 +719,10 @@ const allowed_authorization_urls = [_][]const u8{"https://lulrcirmwwvvnupmwqcq.s
 const bridge_policies = [_]native_sdk.BridgeCommandPolicy{
     .{
         .name = "desktop.get_runtime_info",
+        .origins = &allowed_origins,
+    },
+    .{
+        .name = "desktop.get_agent_status",
         .origins = &allowed_origins,
     },
     .{

@@ -15,6 +15,10 @@
                 "origins": ["https://keco-studio-main.vercel.app"]
             },
             {
+                "name": "desktop.get_agent_status",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
                 "name": "desktop.begin_google_oauth",
                 "origins": ["https://keco-studio-main.vercel.app"]
             },
