@@ -140,6 +140,8 @@ const RealHostFixture = struct {
     stopping: std.atomic.Value(bool) = .init(false),
     worker: ?std.Thread = null,
     worker_error: ?anyerror = null,
+    connection_result_mutex: std.Io.Mutex = .init,
+    connection_error: ?anyerror = null,
     pending_supervisor_secret: ?[protocol.secret_length]u8 = null,
     supervisor_connection: ?*ipc.UnixClientConnection = null,
 
@@ -228,6 +230,9 @@ const RealHostFixture = struct {
         self.socket_control = SocketControl.init(&self.listener.?);
         self.stopping.store(false, .release);
         self.worker_error = null;
+        self.connection_result_mutex.lockUncancelable(self.io);
+        self.connection_error = null;
+        self.connection_result_mutex.unlock(self.io);
         self.worker = std.Thread.spawn(.{}, serve, .{self}) catch |err| {
             self.socket_control = .{};
             return err;
@@ -251,9 +256,23 @@ const RealHostFixture = struct {
                 self.socket_control.closeStream(self.io);
                 return;
             }
-            self.processConnection(stream) catch {};
+            self.processConnection(stream) catch |err| {
+                if (!self.stopping.load(.acquire)) {
+                    self.connection_result_mutex.lockUncancelable(self.io);
+                    self.connection_error = err;
+                    self.connection_result_mutex.unlock(self.io);
+                }
+            };
             self.socket_control.closeStream(self.io);
         }
+    }
+
+    fn takeConnectionResult(self: *RealHostFixture) anyerror!void {
+        self.connection_result_mutex.lockUncancelable(self.io);
+        defer self.connection_result_mutex.unlock(self.io);
+        const connection_error = self.connection_error;
+        self.connection_error = null;
+        if (connection_error) |err| return err;
     }
 
     fn processConnection(self: *RealHostFixture, stream: std.Io.net.Stream) !void {
@@ -404,6 +423,10 @@ test "desktop client completes a real authenticated Host request and rotates ses
     try fixture.rotate(second_secret);
     try fixture.reconnectSupervisorTransport();
     try expectCallFailure(&supervisor.client.?);
+    try std.testing.expectError(
+        error.InvalidAuthentication,
+        fixture.takeConnectionResult(),
+    );
 
     {
         const second = try fixture.client(second_secret);
