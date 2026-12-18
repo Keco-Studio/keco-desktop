@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -33,6 +34,16 @@ test('static workflow checks normalize Windows checkout line endings', () => {
   const source = read('tests/desktop-shell-static.test.mjs');
 
   assert.match(source, /replaceAll\('\\r\\n', '\\n'\)/);
+});
+
+test('Git preserves the signed Skill catalog bytes on Windows checkouts', () => {
+  const output = execFileSync(
+    'git',
+    ['check-attr', 'eol', '--', 'tests/fixtures/skills/registry-v1.json'],
+    { cwd: repoRoot, encoding: 'utf8' },
+  ).trim();
+
+  assert.equal(output, 'tests/fixtures/skills/registry-v1.json: eol: lf');
 });
 
 test('macOS builds use supported Intel and Apple Silicon runner labels', () => {
