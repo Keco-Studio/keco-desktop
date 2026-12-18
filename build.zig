@@ -127,6 +127,8 @@ pub fn build(b: *std.Build) void {
     app_mod.addImport("native_sdk", native_sdk_mod);
     app_mod.addImport("runner", runner_mod);
     app_mod.addImport("build_options", options_mod);
+    app_mod.addImport("agent_supervisor", agentSupervisorModule(b, target, optimize));
+    linkAgentBackendSystemDependencies(app_mod, target);
     if (app_config.sqlite_capability) addSqliteEngine(b, app_mod, native_sdk_path);
     addMacosInfoPlist(b, app_mod, target, app_config, product_version);
     const exe = b.addExecutable(.{
@@ -161,6 +163,15 @@ pub fn build(b: *std.Build) void {
     agent_step.dependOn(&agent_exe.step);
 
     const run = b.addRunArtifact(exe);
+    const stage_run_agent = b.addSystemCommand(&.{
+        "node",
+        "scripts/stage-agent-package.mjs",
+        "--run-sibling",
+        @tagName(target.result.os.tag),
+    });
+    stage_run_agent.addFileArg(exe.getEmittedBin());
+    stage_run_agent.addFileArg(agent_exe.getEmittedBin());
+    run.step.dependOn(&stage_run_agent.step);
     addCefRuntimeRunFiles(b, target, run, exe, web_engine, cef_dir);
     addWebView2RuntimeRunFiles(b, target, run, web_engine, web_layer, native_sdk_path);
     const run_step = b.step("run", "Run the app");
@@ -184,6 +195,8 @@ pub fn build(b: *std.Build) void {
         package_app_mod.addImport("native_sdk", package_sdk_mod);
         package_app_mod.addImport("runner", package_runner_mod);
         package_app_mod.addImport("build_options", options_mod);
+        package_app_mod.addImport("agent_supervisor", agentSupervisorModule(b, target, package_optimize));
+        linkAgentBackendSystemDependencies(package_app_mod, target);
         if (app_config.sqlite_capability) addSqliteEngine(b, package_app_mod, native_sdk_path);
         addMacosInfoPlist(b, package_app_mod, target, app_config, product_version);
         const built = b.addExecutable(.{
@@ -384,6 +397,12 @@ pub fn build(b: *std.Build) void {
     const agent_supervisor_mod = localModule(b, target, optimize, "src/agent_supervisor.zig");
     agent_supervisor_mod.addImport("agent_client", agent_client_mod);
     agent_supervisor_mod.addImport("protocol", agent_protocol_mod);
+    const agent_supervisor_ipc_mod = localModule(b, target, optimize, "src/agent/ipc.zig");
+    agent_supervisor_ipc_mod.addImport("agent_client", agent_client_mod);
+    agent_supervisor_ipc_mod.addImport("protocol", agent_protocol_mod);
+    agent_supervisor_mod.addImport("ipc", agent_supervisor_ipc_mod);
+    const agent_supervisor_data_path_mod = localModule(b, target, optimize, "src/agent/data_path.zig");
+    agent_supervisor_mod.addImport("data_path", agent_supervisor_data_path_mod);
     const agent_supervisor_tests_mod = localModule(b, target, optimize, "tests/agent_supervisor.test.zig");
     agent_supervisor_tests_mod.addImport("agent_supervisor", agent_supervisor_mod);
     agent_supervisor_tests_mod.addImport("agent_client", agent_client_mod);
@@ -443,6 +462,38 @@ pub fn build(b: *std.Build) void {
     native_installer_acceptance_mod.link_libc = true;
     const native_installer_acceptance = b.addTest(.{ .root_module = native_installer_acceptance_mod });
     test_step.dependOn(&b.addRunArtifact(native_installer_acceptance).step);
+}
+
+fn agentSupervisorModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    const protocol_mod = localModule(b, target, optimize, "src/agent/protocol.zig");
+    const client_mod = localModule(b, target, optimize, "src/agent_client.zig");
+    client_mod.addImport("protocol", protocol_mod);
+    const ipc_mod = localModule(b, target, optimize, "src/agent/ipc.zig");
+    ipc_mod.addImport("agent_client", client_mod);
+    ipc_mod.addImport("protocol", protocol_mod);
+    const data_path_mod = localModule(b, target, optimize, "src/agent/data_path.zig");
+    const supervisor_mod = localModule(b, target, optimize, "src/agent_supervisor.zig");
+    supervisor_mod.addImport("agent_client", client_mod);
+    supervisor_mod.addImport("data_path", data_path_mod);
+    supervisor_mod.addImport("ipc", ipc_mod);
+    supervisor_mod.addImport("protocol", protocol_mod);
+    return supervisor_mod;
+}
+
+fn linkAgentBackendSystemDependencies(
+    app_mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+) void {
+    if (target.result.os.tag == .windows) {
+        app_mod.linkSystemLibrary("ole32", .{});
+        app_mod.linkSystemLibrary("shell32", .{});
+    } else {
+        app_mod.link_libc = true;
+    }
 }
 
 fn addAgentExecutable(

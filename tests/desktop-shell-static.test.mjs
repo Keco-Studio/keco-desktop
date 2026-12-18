@@ -133,6 +133,60 @@ test('desktop shell opens the fixed production URL with one narrow OAuth bridge 
   assert.doesNotMatch(source, /window\.zero|frontend\/|productionSource|std\.debug\.print/);
 });
 
+test('desktop owns the native Agent lifecycle without widening its WebView surface', () => {
+  const source = read('src/main.zig');
+  const build = read('build.zig');
+  const staging = read('scripts/stage-agent-package.mjs');
+  const manifest = JSON.parse(read('app.json'));
+  const commandNames = [
+    'desktop.get_runtime_info',
+    'desktop.begin_google_oauth',
+    'desktop.open_external_url',
+    'desktop.save_file_begin',
+    'desktop.save_file_chunk',
+    'desktop.save_file_finish',
+    'desktop.save_file_cancel',
+    'desktop.ai_credentials_status',
+    'desktop.ai_credentials_set',
+    'desktop.ai_credentials_delete',
+  ];
+
+  assert.equal((source.match(/agent_supervisor:\s*\?[^=\n]*Supervisor\s*=\s*null/g) ?? []).length, 1);
+  const startup = source.indexOf('app.startAgent(');
+  const run = source.indexOf('runner.runWithOptions(');
+  assert.ok(startup >= 0 && run > startup, 'Agent startup must be attempted before the desktop runner');
+  assert.match(source, /app\.startAgent\(\);\s*defer app\.stopAgent\(\);\s*try runner\.runWithOptions\(/);
+
+  const stop = source.slice(source.indexOf('fn stop('), source.indexOf('fn consumeOAuthResult('));
+  assert.match(stop, /self\.stopAgent\(\);[\s\S]*self\.transfers\.deinit\(\);[\s\S]*self\.credentials\.deinit\(\);/);
+  const stopAgent = source.slice(source.indexOf('fn stopAgent('), source.indexOf('fn event('));
+  const stopSupervisor = stopAgent.indexOf('supervisor.deinit()');
+  const stopBackend = stopAgent.indexOf('backend.deinit()');
+  assert.ok(stopSupervisor >= 0 && stopBackend > stopSupervisor, 'Supervisor must release its transport before the backend child');
+  assert.match(source, /AgentBackendInitFailed/);
+  assert.match(source, /AgentSupervisorStartFailed/);
+  assert.match(source, /runtime\.recordDispatchError\("agent_start", failure\.diagnostic\(\)\);/);
+
+  const bridge = source.slice(source.indexOf('fn bridge('), source.indexOf('fn getRuntimeInfo('));
+  const handlerNames = [...bridge.matchAll(/\.name = "([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(handlerNames, commandNames);
+  assert.match(source, /bridge_handlers: \[10\]native_sdk\.bridge\.AsyncHandler/);
+  assert.deepEqual(manifest.bridge.commands.map(({ name }) => name), commandNames);
+  assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url', 'credentials']);
+  assert.doesNotMatch(`${source}\n${build}\n${staging}`, /KECO_AGENT_PATH/);
+  assert.doesNotMatch(JSON.stringify(manifest), /agent/i);
+});
+
+test('development and package staging keep the Agent beside the matching desktop executable', () => {
+  const build = read('build.zig');
+  const staging = read('scripts/stage-agent-package.mjs');
+
+  assert.match(build, /stage-agent-package\.mjs[\s\S]*--run-sibling/);
+  assert.match(staging, /path\.join\(path\.dirname\(desktopBinaryPath\), platform === 'windows' \? 'KecoAgent\.exe' : 'KecoAgent'\)/);
+  assert.match(staging, /path\.join\(packagePath, 'bin', 'KecoAgent\.exe'\)/);
+  assert.match(staging, /path\.join\(packagePath, 'Contents', 'MacOS', 'KecoAgent'\)/);
+});
+
 test('desktop external links use one origin-scoped command without widening navigation', () => {
   const manifest = JSON.parse(read('app.json'));
   const source = read('src/main.zig');

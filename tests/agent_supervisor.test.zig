@@ -119,6 +119,25 @@ const FakeBackend = struct {
     }
 };
 
+test "agent path is always the fixed sibling executable" {
+    var output: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const unix = try agent_supervisor.siblingAgentPath(
+        .macos,
+        "/Applications/Keco Studio.app/Contents/MacOS",
+        &output,
+    );
+    try std.testing.expectEqualStrings(
+        "/Applications/Keco Studio.app/Contents/MacOS/KecoAgent",
+        unix,
+    );
+    const windows = try agent_supervisor.siblingAgentPath(
+        .windows,
+        "C:\\Program Files\\Keco",
+        &output,
+    );
+    try std.testing.expectEqualStrings("C:\\Program Files\\Keco\\KecoAgent.exe", windows);
+}
+
 test "start sends a fresh 32-byte secret and waits for readiness" {
     var fake = FakeBackend.init();
     fake.connect_failures = 2;

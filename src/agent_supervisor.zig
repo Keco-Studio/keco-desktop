@@ -1,6 +1,20 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const agent_client = @import("agent_client");
+const data_path = @import("data_path");
+const ipc = @import("ipc");
 const protocol = @import("protocol");
+
+pub fn siblingAgentPath(
+    platform: std.Target.Os.Tag,
+    executable_dir: []const u8,
+    output: []u8,
+) ![]const u8 {
+    return switch (platform) {
+        .windows => std.fmt.bufPrint(output, "{s}\\KecoAgent.exe", .{executable_dir}),
+        else => std.fmt.bufPrint(output, "{s}/KecoAgent", .{executable_dir}),
+    } catch error.NameTooLong;
+}
 
 pub const Backend = struct {
     context: *anyopaque,
@@ -9,6 +23,121 @@ pub const Backend = struct {
     connectFn: *const fn (*anyopaque) anyerror!agent_client.Transport,
     stopFn: *const fn (*anyopaque) void,
     waitFn: *const fn (*anyopaque, u64) anyerror!void,
+};
+
+pub const NativeBackend = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    child: ?std.process.Child = null,
+    connection: ?ipc.ClientConnection = null,
+    runtime_path: []u8,
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) !NativeBackend {
+        var executable_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const executable_dir_len = try std.process.executableDirPath(io, &executable_dir_buffer);
+        var agent_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const agent_path = try siblingAgentPath(
+            builtin.os.tag,
+            executable_dir_buffer[0..executable_dir_len],
+            &agent_path_buffer,
+        );
+        const agent_file = try std.Io.Dir.cwd().openFile(io, agent_path, .{});
+        defer agent_file.close(io);
+        if ((try agent_file.stat(io)).kind != .file) return error.AgentExecutableNotRegularFile;
+
+        const agent_data_path = try data_path.resolve(allocator);
+        defer allocator.free(agent_data_path);
+        const runtime_path = try std.fs.path.join(allocator, &.{ agent_data_path, "runtime" });
+        errdefer allocator.free(runtime_path);
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .runtime_path = runtime_path,
+        };
+    }
+
+    pub fn interface(self: *NativeBackend) Backend {
+        return .{
+            .context = self,
+            .randomFn = random,
+            .launchFn = launch,
+            .connectFn = connect,
+            .stopFn = stop,
+            .waitFn = wait,
+        };
+    }
+
+    pub fn deinit(self: *NativeBackend) void {
+        self.stopOwnedSession();
+        self.allocator.free(self.runtime_path);
+    }
+
+    fn random(context: *anyopaque, output: []u8) anyerror!void {
+        const self: *NativeBackend = @ptrCast(@alignCast(context));
+        try std.Io.randomSecure(self.io, output);
+    }
+
+    fn launch(context: *anyopaque, secret: [protocol.secret_length]u8) anyerror!void {
+        const self: *NativeBackend = @ptrCast(@alignCast(context));
+        if (self.child != null) return error.AgentAlreadyRunning;
+
+        var executable_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const executable_dir_len = try std.process.executableDirPath(self.io, &executable_dir_buffer);
+        var agent_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const agent_path = try siblingAgentPath(
+            builtin.os.tag,
+            executable_dir_buffer[0..executable_dir_len],
+            &agent_path_buffer,
+        );
+        var child = try std.process.spawn(self.io, .{
+            .argv = &.{agent_path},
+            .stdin = .pipe,
+            .stdout = .ignore,
+            .stderr = if (builtin.mode == .Debug) .inherit else .ignore,
+            .create_no_window = builtin.os.tag == .windows,
+        });
+        errdefer child.kill(self.io);
+
+        {
+            const secret_pipe = child.stdin orelse return error.SecretChannelUnavailable;
+            child.stdin = null;
+            defer secret_pipe.close(self.io);
+            var write_buffer: [protocol.secret_length]u8 = undefined;
+            var writer = secret_pipe.writerStreaming(self.io, &write_buffer);
+            try writer.interface.writeAll(&secret);
+            try writer.interface.flush();
+        }
+        self.child = child;
+    }
+
+    fn connect(context: *anyopaque) anyerror!agent_client.Transport {
+        const self: *NativeBackend = @ptrCast(@alignCast(context));
+        if (self.connection != null) return error.AgentConnectionAlreadyOpen;
+        self.connection = try ipc.ClientConnection.connect(
+            self.allocator,
+            self.io,
+            self.runtime_path,
+            "default",
+        );
+        return self.connection.?.transport();
+    }
+
+    fn stop(context: *anyopaque) void {
+        const self: *NativeBackend = @ptrCast(@alignCast(context));
+        self.stopOwnedSession();
+    }
+
+    fn wait(context: *anyopaque, delay_ns: u64) anyerror!void {
+        const self: *NativeBackend = @ptrCast(@alignCast(context));
+        try std.Io.sleep(self.io, std.Io.Duration.fromNanoseconds(delay_ns), .awake);
+    }
+
+    fn stopOwnedSession(self: *NativeBackend) void {
+        if (self.connection) |*connection| connection.close();
+        self.connection = null;
+        if (self.child) |*child| child.kill(self.io);
+        self.child = null;
+    }
 };
 
 const State = enum {
