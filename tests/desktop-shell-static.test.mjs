@@ -23,6 +23,10 @@ test('desktop runtime protocol declares only implemented origin-scoped capabilit
     manifest.bridge.commands.find(({ name }) => name === 'desktop.get_runtime_info'),
     { name: 'desktop.get_runtime_info', origins: ['https://keco-studio-main.vercel.app'] },
   );
+  assert.deepEqual(
+    manifest.bridge.commands.find(({ name }) => name === 'desktop.get_agent_status'),
+    { name: 'desktop.get_agent_status', origins: ['https://keco-studio-main.vercel.app'] },
+  );
 
   const capabilityCommands = {
     'desktop.begin_google_oauth': ['desktop.begin_google_oauth'],
@@ -54,6 +58,10 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
   assert.deepEqual(manifest.bridge.commands, [
     {
       name: 'desktop.get_runtime_info',
+      origins: ['https://keco-studio-main.vercel.app'],
+    },
+    {
+      name: 'desktop.get_agent_status',
       origins: ['https://keco-studio-main.vercel.app'],
     },
     {
@@ -133,13 +141,14 @@ test('desktop shell opens the fixed production URL with one narrow OAuth bridge 
   assert.doesNotMatch(source, /window\.zero|frontend\/|productionSource|std\.debug\.print/);
 });
 
-test('desktop owns the native Agent lifecycle without widening its WebView surface', () => {
+test('desktop exposes only one fixed read-only Agent status command', () => {
   const source = read('src/main.zig');
   const build = read('build.zig');
   const staging = read('scripts/stage-agent-package.mjs');
   const manifest = JSON.parse(read('app.json'));
   const commandNames = [
     'desktop.get_runtime_info',
+    'desktop.get_agent_status',
     'desktop.begin_google_oauth',
     'desktop.open_external_url',
     'desktop.save_file_begin',
@@ -170,11 +179,18 @@ test('desktop owns the native Agent lifecycle without widening its WebView surfa
   const bridge = source.slice(source.indexOf('fn bridge('), source.indexOf('fn getRuntimeInfo('));
   const handlerNames = [...bridge.matchAll(/\.name = "([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(handlerNames, commandNames);
-  assert.match(source, /bridge_handlers: \[10\]native_sdk\.bridge\.AsyncHandler/);
+  assert.match(source, /bridge_handlers: \[11\]native_sdk\.bridge\.AsyncHandler/);
   assert.deepEqual(manifest.bridge.commands.map(({ name }) => name), commandNames);
   assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url', 'credentials']);
+  const agentHandler = source.slice(source.indexOf('fn getAgentStatus('), source.indexOf('fn beginGoogleOAuth('));
+  assert.match(agentHandler, /std\.mem\.eql\(u8, invocation\.request\.payload, "\{\}"\)/);
+  assert.match(agentHandler, /supervisor\.call\("skills\.list", "\{\}"\)/);
+  assert.doesNotMatch(agentHandler, /supervisor\.call\([^\n]*invocation\.request\.payload/);
+  assert.deepEqual(
+    manifest.bridge.commands.filter(({ name }) => /agent/i.test(name)),
+    [{ name: 'desktop.get_agent_status', origins: ['https://keco-studio-main.vercel.app'] }],
+  );
   assert.doesNotMatch(`${source}\n${build}\n${staging}`, /KECO_AGENT_PATH/);
-  assert.doesNotMatch(JSON.stringify(manifest), /agent/i);
 });
 
 test('development and package staging keep the Agent beside the matching desktop executable', () => {
