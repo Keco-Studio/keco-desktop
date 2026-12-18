@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
+const data_path_module = @import("data_path");
 const host = @import("host");
 const ipc = @import("ipc");
 const installer_module = @import("installer");
@@ -49,8 +50,8 @@ pub fn main(init: std.process.Init) !void {
     var secret = try ipc.readInheritedSecret(&secret_reader.interface);
     defer std.crypto.secureZero(u8, &secret);
 
-    var data_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const data_path = try agentDataPath(init.environ_map, &data_path_buffer);
+    const data_path = try data_path_module.resolve(init.gpa);
+    defer init.gpa.free(data_path);
     var skills_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const skills_path = try std.fmt.bufPrint(&skills_path_buffer, "{s}/skills", .{data_path});
     var skills_dir = try std.Io.Dir.cwd().createDirPathOpen(init.io, skills_path, .{});
@@ -138,20 +139,4 @@ fn processWindowsConnection(init: std.process.Init, connection: std.Io.File, age
         defer init.gpa.free(response);
         try ipc.writeFrame(&writer.interface, response);
     }
-}
-
-fn agentDataPath(environment: *const std.process.Environ.Map, output: []u8) ![]const u8 {
-    if (builtin.os.tag == .windows) {
-        const local = environment.get("LOCALAPPDATA") orelse return error.DataDirectoryUnavailable;
-        return std.fmt.bufPrint(output, "{s}/Keco Studio/Agent", .{local}) catch error.NameTooLong;
-    }
-    if (builtin.os.tag == .macos) {
-        const home = environment.get("HOME") orelse return error.DataDirectoryUnavailable;
-        return std.fmt.bufPrint(output, "{s}/Library/Application Support/Keco Studio/Agent", .{home}) catch error.NameTooLong;
-    }
-    if (environment.get("XDG_DATA_HOME")) |xdg| {
-        return std.fmt.bufPrint(output, "{s}/keco-studio/agent", .{xdg}) catch error.NameTooLong;
-    }
-    const home = environment.get("HOME") orelse return error.DataDirectoryUnavailable;
-    return std.fmt.bufPrint(output, "{s}/.local/share/keco-studio/agent", .{home}) catch error.NameTooLong;
 }

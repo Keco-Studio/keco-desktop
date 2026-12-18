@@ -389,6 +389,13 @@ pub fn build(b: *std.Build) void {
     const agent_ipc_tests = b.addTest(.{ .root_module = agent_ipc_tests_mod });
     test_step.dependOn(&b.addRunArtifact(agent_ipc_tests).step);
 
+    const agent_data_path_mod = localModule(b, target, optimize, "src/agent/data_path.zig");
+    const agent_data_path_tests_mod = localModule(b, target, optimize, "tests/agent_data_path.test.zig");
+    agent_data_path_tests_mod.link_libc = true;
+    agent_data_path_tests_mod.addImport("data_path", agent_data_path_mod);
+    const agent_data_path_tests = b.addTest(.{ .root_module = agent_data_path_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_data_path_tests).step);
+
     const agent_service_mod = localModule(b, target, optimize, "src/agent/service.zig");
     agent_service_mod.addImport("host", agent_host_mod);
     agent_service_mod.addImport("installer", skill_installer_mod);
@@ -427,6 +434,7 @@ fn addAgentExecutable(
     native_sdk_path: []const u8,
 ) *std.Build.Step.Compile {
     const protocol_mod = localModule(b, target, optimize, "src/agent/protocol.zig");
+    const data_path_mod = localModule(b, target, optimize, "src/agent/data_path.zig");
     const host_mod = localModule(b, target, optimize, "src/agent/host.zig");
     host_mod.addImport("protocol", protocol_mod);
     const ipc_mod = localModule(b, target, optimize, "src/agent/ipc.zig");
@@ -443,6 +451,7 @@ fn addAgentExecutable(
     service_mod.addImport("store", store_mod);
     const main_mod = localModule(b, target, optimize, "src/agent_main.zig");
     main_mod.addImport("build_options", options_mod);
+    main_mod.addImport("data_path", data_path_mod);
     main_mod.addImport("host", host_mod);
     main_mod.addImport("ipc", ipc_mod);
     main_mod.addImport("installer", installer_mod);
@@ -460,6 +469,10 @@ fn addAgentExecutable(
     if (target.result.os.tag == .windows) {
         agent_exe.win32_manifest = nativeSdkPath(b, native_sdk_path, "assets/native-sdk.manifest");
         main_mod.linkSystemLibrary("advapi32", .{});
+        main_mod.linkSystemLibrary("ole32", .{});
+        main_mod.linkSystemLibrary("shell32", .{});
+    } else {
+        main_mod.link_libc = true;
     }
     return agent_exe;
 }
