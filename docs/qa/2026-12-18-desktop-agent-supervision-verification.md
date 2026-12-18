@@ -4,11 +4,11 @@
 
 **Branch:** `codex/official-skill-installer`
 
-**Verification base commit:** `592720f75e0fc8128491c316f9d30b36f4824e8c`
+**Verification base commit:** `da6ff21a07b938865aa1c465e533492217d1313a`
 
-**Verified changes:** The base commit above plus the Task 5 changes in
-`build.zig`, `tests/agent_lifecycle_acceptance.test.zig`, and this verification
-record.
+**Verified changes:** The base commit above plus the final native-backend,
+concurrency, secret-zeroing, and real-process acceptance hardening in the
+working tree recorded by this document.
 
 **Release status:** Source verification only; no artifact was published.
 
@@ -16,10 +16,10 @@ record.
 
 This verification covers the native desktop-to-Agent lifecycle introduced by
 the desktop Agent supervision work. It exercises real local IPC framing and
-authentication in-process, then compiles the desktop and Agent targets used by
-the supported release matrix. The acceptance fixture uses an in-memory
-`SkillService`; it never resolves, reads, or writes Keco's real application-data
-directory.
+authentication both in-process and through a spawned sibling `KecoAgent`, then
+compiles the desktop and Agent targets used by the supported release matrix.
+Both acceptance fixtures use temporary test data; they never resolve, read, or
+write Keco's real application-data directory.
 
 ## Real IPC acceptance evidence
 
@@ -46,14 +46,40 @@ Build Summary: 40/43 steps succeeded (1 failed); 140/145 tests passed (5 skipped
 ```
 
 After wiring the five production imports, the focused acceptance run passed
-`1/1`. The final full native run passed `141/146` tests with five intentional
-platform skips.
+`1/1`.
+
+## Real sibling-process lifecycle evidence
+
+`tests/agent_process_lifecycle_acceptance.test.zig` uses the production
+`NativeBackend` to launch the built sibling `KecoAgent`. The 32-byte session
+secret is delivered through the child's private stdin, the supervisor connects
+to the production Unix socket, and an authenticated `skills.list` call returns
+the expected `skills` object.
+
+The fixture then kills the child process. The request that observes the broken
+connection triggers a demand-driven recovery launch, but still returns
+`AgentUnavailable` without being replayed. The next request uses that recovered
+sibling and completes `skills.list` in the new session. Final shutdown verifies
+that the child handle and IPC connection are cleared and the owned Unix socket
+has been removed.
+
+The shutdown-admission regression tests also hold one request inside the
+transport, begin shutdown, and prove that a later request is rejected before it
+can enter the transport. Removing the pre-lock `closing` check makes both tests
+fail; restoring it makes the focused shutdown suite pass. Secret-channel tests
+directly verify that the 64-byte file-reader scratch is cleared on successful
+and failed reads. The implementation's `errdefer` clears the partially filled
+32-byte local secret on failure; after a successful read, `agent_main` clears
+the returned secret with its own `defer`.
+
+The final full native run passed `149/154` tests with five intentional platform
+skips.
 
 ## Automated verification matrix
 
 | Command | Target | Result |
 | --- | --- | --- |
-| `zig build test --summary all` | native `x86_64-linux.5.10...6.19-gnu.2.35` host | Passed; 43/43 build steps, 141 passed, 5 skipped, 0 failed |
+| `zig build test --summary all` | native `x86_64-linux.5.10...6.19-gnu.2.35` host | Passed; 48/48 build steps, 149 passed, 5 skipped, 0 failed |
 | `npm run check` | Node/static contracts | Passed; 64/64 tests |
 | `zig build -Dplatform=null` | native `x86_64-linux.5.10...6.19-gnu.2.35`, null desktop backend | Passed; desktop and Agent emitted |
 | `zig build -Dtarget=x86_64-windows -Dplatform=windows` | `x86_64-windows` | Passed; desktop and Agent emitted |
@@ -78,7 +104,10 @@ executable. Cache keys and absolute workstation paths are intentionally omitted.
 
 ## Release decision
 
-The repeatable source-level lifecycle and cross-compilation gates are green.
-This evidence does not replace installed-application acceptance, code signing,
-macOS notarization, Windows installer validation, or a real-user data-directory
-test on each release runner. Those remain release gates before publication.
+The repeatable source-level lifecycle and cross-compilation gates are green on
+the Linux verification host. Native Windows named-pipe behavior still requires
+the Windows release runner; cross-compilation alone does not execute that code.
+This evidence also does not replace installed Windows/macOS package acceptance,
+code signing, macOS notarization, installer upgrade/uninstall validation, or a
+real-user data-directory test on each release runner. Those remain release
+gates before publication.

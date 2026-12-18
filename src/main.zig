@@ -423,7 +423,7 @@ const App = struct {
             self.stopAgent();
             return;
         };
-        supervisor.* = agent_supervisor_module.Supervisor.init(self.allocator, backend.interface());
+        supervisor.* = agent_supervisor_module.Supervisor.init(self.allocator, self.io, backend.interface());
         self.agent_supervisor = supervisor;
         supervisor.start() catch {
             self.agent_start_failure = .supervisor_start;

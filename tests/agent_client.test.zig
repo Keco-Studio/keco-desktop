@@ -87,9 +87,141 @@ const FakeTransport = struct {
     }
 };
 
+const BlockingTransport = struct {
+    secret: [protocol.secret_length]u8,
+    exchange_count: std.atomic.Value(usize) = .init(0),
+    release: std.atomic.Value(bool) = .init(false),
+
+    fn interface(self: *BlockingTransport) agent_client.Transport {
+        return .{ .context = self, .exchangeFn = exchange, .closeFn = close };
+    }
+
+    fn exchange(context: *anyopaque, allocator: std.mem.Allocator, frame: []const u8) anyerror![]u8 {
+        const self: *BlockingTransport = @ptrCast(@alignCast(context));
+        _ = self.exchange_count.fetchAdd(1, .acq_rel);
+        while (!self.release.load(.acquire)) std.Thread.yield() catch {};
+        var request = try protocol.decode(allocator, self.secret, frame);
+        defer request.deinit();
+        const response_body = try std.fmt.allocPrint(
+            allocator,
+            "{{\"requestId\":{d},\"ok\":true,\"body\":{{}}}}",
+            .{request.request_id},
+        );
+        defer allocator.free(response_body);
+        return protocol.encode(allocator, self.secret, request.request_id, "response", response_body);
+    }
+
+    fn close(_: *anyopaque) void {}
+};
+
+const ClientCallWorker = struct {
+    client: *agent_client.Client,
+    call_error: ?anyerror = null,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *ClientCallWorker) void {
+        defer self.done.store(true, .release);
+        if (self.client.call("skills.list", "{}")) |reply_value| {
+            var reply = reply_value;
+            reply.deinit(std.testing.allocator);
+        } else |err| {
+            self.call_error = err;
+        }
+    }
+};
+
+const ClientDeinitWorker = struct {
+    client: *agent_client.Client,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *ClientDeinitWorker) void {
+        self.client.deinit();
+        self.done.store(true, .release);
+    }
+};
+
+test "client serializes complete request exchanges" {
+    const secret = [_]u8{0x40} ** protocol.secret_length;
+    var transport = BlockingTransport{ .secret = secret };
+    var client = agent_client.Client.init(
+        std.testing.allocator,
+        std.testing.io,
+        secret,
+        transport.interface(),
+    );
+    defer client.deinit();
+
+    var first = ClientCallWorker{ .client = &client };
+    var second = ClientCallWorker{ .client = &client };
+    const first_thread = try std.Thread.spawn(.{}, ClientCallWorker.run, .{&first});
+    while (transport.exchange_count.load(.acquire) == 0) std.Thread.yield() catch {};
+    const second_thread = try std.Thread.spawn(.{}, ClientCallWorker.run, .{&second});
+    var joined = false;
+    defer if (!joined) {
+        transport.release.store(true, .release);
+        first_thread.join();
+        second_thread.join();
+    };
+
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake);
+    try std.testing.expectEqual(@as(usize, 1), transport.exchange_count.load(.acquire));
+
+    transport.release.store(true, .release);
+    first_thread.join();
+    second_thread.join();
+    joined = true;
+    if (first.call_error) |err| return err;
+    if (second.call_error) |err| return err;
+    try std.testing.expectEqual(@as(usize, 2), transport.exchange_count.load(.acquire));
+}
+
+test "client shutdown rejects calls queued after closing begins" {
+    const secret = [_]u8{0x4c} ** protocol.secret_length;
+    var transport = BlockingTransport{ .secret = secret };
+    var client = agent_client.Client.init(
+        std.testing.allocator,
+        std.testing.io,
+        secret,
+        transport.interface(),
+    );
+
+    var active_call = ClientCallWorker{ .client = &client };
+    var later_call = ClientCallWorker{ .client = &client };
+    var deinit_worker = ClientDeinitWorker{ .client = &client };
+    const active_thread = try std.Thread.spawn(.{}, ClientCallWorker.run, .{&active_call});
+    while (transport.exchange_count.load(.acquire) == 0) std.Thread.yield() catch {};
+    const deinit_thread = try std.Thread.spawn(.{}, ClientDeinitWorker.run, .{&deinit_worker});
+    while (!client.closing.load(.acquire)) std.Thread.yield() catch {};
+    const later_thread = try std.Thread.spawn(.{}, ClientCallWorker.run, .{&later_call});
+    var joined = false;
+    defer if (!joined) {
+        transport.release.store(true, .release);
+        active_thread.join();
+        later_thread.join();
+        deinit_thread.join();
+    };
+
+    var wait_attempt: usize = 0;
+    while (!later_call.done.load(.acquire) and wait_attempt < 50) : (wait_attempt += 1) {
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+    }
+    try std.testing.expect(later_call.done.load(.acquire));
+    try std.testing.expectEqual(error.AgentUnavailable, later_call.call_error.?);
+    try std.testing.expectEqual(@as(usize, 1), transport.exchange_count.load(.acquire));
+    try std.testing.expect(!deinit_worker.done.load(.acquire));
+
+    transport.release.store(true, .release);
+    active_thread.join();
+    later_thread.join();
+    deinit_thread.join();
+    joined = true;
+    if (active_call.call_error) |err| return err;
+    try std.testing.expect(deinit_worker.done.load(.acquire));
+}
+
 test "client correlates authenticated replies and increments request ids" {
     var fake = FakeTransport.init([_]u8{0x41} ** protocol.secret_length);
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     var first = try client.call("skills.list", "{}");
@@ -107,7 +239,7 @@ test "client correlates authenticated replies and increments request ids" {
 test "client returns a validated failure reply" {
     var fake = FakeTransport.init([_]u8{0x43} ** protocol.secret_length);
     fake.response_kind = .failure;
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     var reply = try client.call("skills.list", "{}");
@@ -118,7 +250,7 @@ test "client returns a validated failure reply" {
 test "client rejects a response for another request and closes transport" {
     var fake = FakeTransport.init([_]u8{0x42} ** protocol.secret_length);
     fake.response_kind = .mismatched_request_id;
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     try std.testing.expectError(error.ResponseMismatch, client.call("skills.list", "{}"));
@@ -128,7 +260,7 @@ test "client rejects a response for another request and closes transport" {
 test "client rejects a non-response outer method and closes transport" {
     var fake = FakeTransport.init([_]u8{0x44} ** protocol.secret_length);
     fake.response_kind = .wrong_method;
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     try std.testing.expectError(error.InvalidResponse, client.call("skills.list", "{}"));
@@ -138,7 +270,7 @@ test "client rejects a non-response outer method and closes transport" {
 test "client rejects unknown response envelope fields and closes transport" {
     var fake = FakeTransport.init([_]u8{0x45} ** protocol.secret_length);
     fake.response_kind = .unknown_envelope_field;
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     try std.testing.expectError(error.InvalidResponse, client.call("skills.list", "{}"));
@@ -148,7 +280,7 @@ test "client rejects unknown response envelope fields and closes transport" {
 test "client rejects invalid success body JSON and closes transport" {
     var fake = FakeTransport.init([_]u8{0x46} ** protocol.secret_length);
     fake.response_kind = .invalid_success_body;
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     try std.testing.expectError(error.InvalidResponse, client.call("skills.list", "{}"));
@@ -158,7 +290,7 @@ test "client rejects invalid success body JSON and closes transport" {
 test "client rejects invalid UTF-8 response frames and closes transport" {
     var fake = FakeTransport.init([_]u8{0x47} ** protocol.secret_length);
     fake.response_kind = .invalid_utf8;
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     try std.testing.expectError(error.InvalidFrame, client.call("skills.list", "{}"));
@@ -168,7 +300,7 @@ test "client rejects invalid UTF-8 response frames and closes transport" {
 test "client rejects invalid failure codes and closes transport" {
     var fake = FakeTransport.init([_]u8{0x48} ** protocol.secret_length);
     fake.response_kind = .invalid_failure_code;
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     try std.testing.expectError(error.InvalidResponse, client.call("skills.list", "{}"));
@@ -177,7 +309,7 @@ test "client rejects invalid failure codes and closes transport" {
 
 test "client rejects request id exhaustion before exchange" {
     var fake = FakeTransport.init([_]u8{0x49} ** protocol.secret_length);
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
     client.next_request_id = std.math.maxInt(u64);
 
@@ -187,7 +319,7 @@ test "client rejects request id exhaustion before exchange" {
 
 test "client closes transport when request frame encoding fails" {
     var fake = FakeTransport.init([_]u8{0x4a} ** protocol.secret_length);
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     defer client.deinit();
 
     try std.testing.expectError(error.InvalidMethod, client.call("skills list", "{}"));
@@ -197,7 +329,7 @@ test "client closes transport when request frame encoding fails" {
 
 test "client deinit leaves the secret zeroed and is idempotent" {
     var fake = FakeTransport.init([_]u8{0x4b} ** protocol.secret_length);
-    var client = agent_client.Client.init(std.testing.allocator, fake.secret, fake.interface());
+    var client = agent_client.Client.init(std.testing.allocator, std.testing.io, fake.secret, fake.interface());
     const zero_secret = [_]u8{0} ** protocol.secret_length;
 
     client.deinit();

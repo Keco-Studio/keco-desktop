@@ -20,6 +20,9 @@ const FakeBackend = struct {
     fail_launch: bool = false,
     fail_wait: bool = false,
     fail_next_exchange: bool = false,
+    block_exchange: bool = false,
+    exchange_entered: std.atomic.Value(bool) = .init(false),
+    release_exchange: std.atomic.Value(bool) = .init(false),
     send_invalid_response: bool = false,
     observe_random_zeroing: bool = false,
     observed_random_ptr: ?[*]u8 = null,
@@ -97,6 +100,10 @@ const FakeBackend = struct {
     fn exchange(context: *anyopaque, allocator: std.mem.Allocator, frame: []const u8) anyerror![]u8 {
         const self: *FakeBackend = @ptrCast(@alignCast(context));
         self.request_count += 1;
+        if (self.block_exchange) {
+            self.exchange_entered.store(true, .release);
+            while (!self.release_exchange.load(.acquire)) std.Thread.yield() catch {};
+        }
         if (self.fail_next_exchange) {
             self.fail_next_exchange = false;
             return error.TransportFailure;
@@ -120,6 +127,32 @@ const FakeBackend = struct {
     }
 };
 
+const SupervisorCallWorker = struct {
+    supervisor: *agent_supervisor.Supervisor,
+    call_error: ?anyerror = null,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *SupervisorCallWorker) void {
+        defer self.done.store(true, .release);
+        if (self.supervisor.call("skills.list", "{}")) |reply_value| {
+            var reply = reply_value;
+            reply.deinit(std.testing.allocator);
+        } else |err| {
+            self.call_error = err;
+        }
+    }
+};
+
+const SupervisorDeinitWorker = struct {
+    supervisor: *agent_supervisor.Supervisor,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *SupervisorDeinitWorker) void {
+        self.supervisor.deinit();
+        self.done.store(true, .release);
+    }
+};
+
 test "agent path is always the fixed sibling executable" {
     var output: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const unix = try agent_supervisor.siblingAgentPath(
@@ -139,10 +172,20 @@ test "agent path is always the fixed sibling executable" {
     try std.testing.expectEqualStrings("C:\\Program Files\\Keco\\KecoAgent.exe", windows);
 }
 
+test "native Agent launches with an empty environment" {
+    var environment = agent_supervisor.initAgentEnvironment(std.testing.allocator);
+    defer environment.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), environment.keys().len);
+    try std.testing.expect(environment.get("OPENAI_API_KEY") == null);
+    try std.testing.expect(environment.get("ANTHROPIC_API_KEY") == null);
+    try std.testing.expect(environment.get("KECO_AGENT_SECRET") == null);
+}
+
 test "start sends a fresh 32-byte secret and waits for readiness" {
     var fake = FakeBackend.init();
     fake.connect_failures = 2;
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
 
     try supervisor.start();
@@ -158,7 +201,7 @@ test "readiness timeout stops the launch and zeroes pending secret material" {
     var fake = FakeBackend.init();
     fake.connect_failures = agent_supervisor.Supervisor.readiness_attempts;
     fake.observe_random_zeroing = true;
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
 
     try std.testing.expectError(error.AgentStartTimeout, supervisor.start());
@@ -174,7 +217,7 @@ test "launch failure stops the backend and reports start failure" {
     var fake = FakeBackend.init();
     fake.fail_launch = true;
     fake.observe_random_zeroing = true;
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
 
     try std.testing.expectError(error.AgentStartFailed, supervisor.start());
@@ -188,7 +231,7 @@ test "random failure stops the backend and zeroes partial secret material" {
     var fake = FakeBackend.init();
     fake.fail_random = true;
     fake.observe_random_zeroing = true;
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
 
     try std.testing.expectError(error.AgentStartFailed, supervisor.start());
@@ -200,7 +243,7 @@ test "random failure stops the backend and zeroes partial secret material" {
 
 test "transport failure recovers without replaying the request" {
     var fake = FakeBackend.init();
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
     try supervisor.start();
 
@@ -212,9 +255,34 @@ test "transport failure recovers without replaying the request" {
     try std.testing.expect(!std.mem.eql(u8, &fake.secrets[0], &fake.secrets[1]));
 }
 
+test "failed recovery launches remain demand driven until the budget is exhausted" {
+    var fake = FakeBackend.init();
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
+    defer supervisor.deinit();
+    try supervisor.start();
+
+    fake.fail_launch = true;
+    fake.fail_next_exchange = true;
+    try std.testing.expectError(error.AgentUnavailable, supervisor.call("skills.list", "{}"));
+    try std.testing.expectEqual(@as(usize, 2), fake.launch_count);
+    try std.testing.expectEqual(@as(usize, 1), fake.request_count);
+
+    try std.testing.expectError(error.AgentUnavailable, supervisor.call("skills.list", "{}"));
+    try std.testing.expectEqual(@as(usize, 3), fake.launch_count);
+    try std.testing.expectEqual(@as(usize, 1), fake.request_count);
+
+    try std.testing.expectError(error.AgentUnavailable, supervisor.call("skills.list", "{}"));
+    try std.testing.expectEqual(@as(usize, 4), fake.launch_count);
+    try std.testing.expectEqual(@as(usize, 1), fake.request_count);
+
+    try std.testing.expectError(error.AgentUnavailable, supervisor.call("skills.list", "{}"));
+    try std.testing.expectEqual(@as(usize, 4), fake.launch_count);
+    try std.testing.expectEqual(@as(usize, 1), fake.request_count);
+}
+
 test "protocol failure recovers without replaying the request" {
     var fake = FakeBackend.init();
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
     try supervisor.start();
 
@@ -227,7 +295,7 @@ test "protocol failure recovers without replaying the request" {
 
 test "only three consecutive recovery launches are allowed" {
     var fake = FakeBackend.init();
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
     try supervisor.start();
 
@@ -246,7 +314,7 @@ test "only three consecutive recovery launches are allowed" {
 
 test "a successful authenticated call resets the recovery launch budget" {
     var fake = FakeBackend.init();
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
     try supervisor.start();
 
@@ -273,7 +341,7 @@ test "wait failure cleans up and reports start failure" {
     fake.connect_failures = 1;
     fake.fail_wait = true;
     fake.observe_random_zeroing = true;
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     defer supervisor.deinit();
 
     try std.testing.expectError(error.AgentStartFailed, supervisor.start());
@@ -286,7 +354,7 @@ test "wait failure cleans up and reports start failure" {
 
 test "deinit zeroes the active secret and is idempotent" {
     var fake = FakeBackend.init();
-    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, fake.interface());
+    var supervisor = agent_supervisor.Supervisor.init(std.testing.allocator, std.testing.io, fake.interface());
     try supervisor.start();
     const active_secret = &supervisor.client.?.secret;
     const zero_secret = [_]u8{0} ** protocol.secret_length;
@@ -303,6 +371,50 @@ test "deinit zeroes the active secret and is idempotent" {
     try std.testing.expectEqual(@as(usize, 1), fake.stop_calls);
 }
 
+test "shutdown waits for an active request and rejects later calls" {
+    var fake = FakeBackend.init();
+    fake.block_exchange = true;
+    var supervisor = agent_supervisor.Supervisor.init(
+        std.testing.allocator,
+        std.testing.io,
+        fake.interface(),
+    );
+    try supervisor.start();
+
+    var call_worker = SupervisorCallWorker{ .supervisor = &supervisor };
+    var later_call_worker = SupervisorCallWorker{ .supervisor = &supervisor };
+    var deinit_worker = SupervisorDeinitWorker{ .supervisor = &supervisor };
+    const call_thread = try std.Thread.spawn(.{}, SupervisorCallWorker.run, .{&call_worker});
+    while (!fake.exchange_entered.load(.acquire)) std.Thread.yield() catch {};
+    const deinit_thread = try std.Thread.spawn(.{}, SupervisorDeinitWorker.run, .{&deinit_worker});
+    while (!supervisor.closing.load(.acquire)) std.Thread.yield() catch {};
+    const later_call_thread = try std.Thread.spawn(.{}, SupervisorCallWorker.run, .{&later_call_worker});
+    var joined = false;
+    defer if (!joined) {
+        fake.release_exchange.store(true, .release);
+        call_thread.join();
+        later_call_thread.join();
+        deinit_thread.join();
+    };
+
+    var wait_attempt: usize = 0;
+    while (!later_call_worker.done.load(.acquire) and wait_attempt < 50) : (wait_attempt += 1) {
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+    }
+    try std.testing.expect(later_call_worker.done.load(.acquire));
+    try std.testing.expectEqual(error.AgentUnavailable, later_call_worker.call_error.?);
+    try std.testing.expectEqual(@as(usize, 1), fake.request_count);
+    try std.testing.expect(!deinit_worker.done.load(.acquire));
+
+    fake.release_exchange.store(true, .release);
+    call_thread.join();
+    later_call_thread.join();
+    deinit_thread.join();
+    joined = true;
+    if (call_worker.call_error) |err| return err;
+    try std.testing.expect(deinit_worker.done.load(.acquire));
+}
+
 test "native backend deinit releases its runtime path only once" {
     var backend = agent_supervisor.NativeBackend{
         .allocator = std.testing.allocator,
@@ -312,6 +424,42 @@ test "native backend deinit releases its runtime path only once" {
 
     backend.deinit();
     backend.deinit();
+}
+
+test "native backend never removes an endpoint owned by another process" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    const lock_file = try temporary.dir.createFile(
+        std.testing.io,
+        "keco-agent-default.lock",
+        .{ .read = true, .lock = .exclusive, .lock_nonblocking = true },
+    );
+    defer {
+        lock_file.unlock(std.testing.io);
+        lock_file.close(std.testing.io);
+    }
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "keco-agent-default.sock",
+        .data = "owned",
+    });
+    var runtime_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const runtime_path = try std.fmt.bufPrint(
+        &runtime_path_buffer,
+        ".zig-cache/tmp/{s}",
+        .{temporary.sub_path},
+    );
+    var backend = agent_supervisor.NativeBackend{
+        .allocator = std.testing.allocator,
+        .io = std.testing.io,
+        .runtime_path = try std.testing.allocator.dupe(u8, runtime_path),
+    };
+
+    backend.deinit();
+
+    const endpoint = try temporary.dir.openFile(std.testing.io, "keco-agent-default.sock", .{});
+    endpoint.close(std.testing.io);
 }
 
 test "native backend requires an executable regular file outside Windows" {

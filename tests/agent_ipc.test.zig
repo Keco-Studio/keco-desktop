@@ -178,6 +178,30 @@ test "launch contract accepts a session secret only from the inherited private c
     );
 }
 
+test "inherited secret file reading clears buffered copies on every exit" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const expected = [_]u8{0xa6} ** protocol.secret_length;
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "secret", .data = &expected });
+
+    var success_scratch = [_]u8{0xcc} ** 64;
+    const secret_file = try tmp.dir.openFile(std.testing.io, "secret", .{});
+    defer secret_file.close(std.testing.io);
+    const actual = try ipc.readInheritedSecretFile(std.testing.io, secret_file, &success_scratch);
+    try std.testing.expectEqualSlices(u8, &expected, &actual);
+    try std.testing.expect(std.mem.allEqual(u8, &success_scratch, 0));
+
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "short", .data = expected[0..8] });
+    var failure_scratch = [_]u8{0xcc} ** 64;
+    const short_file = try tmp.dir.openFile(std.testing.io, "short", .{});
+    defer short_file.close(std.testing.io);
+    try std.testing.expectError(
+        error.InvalidSecretChannel,
+        ipc.readInheritedSecretFile(std.testing.io, short_file, &failure_scratch),
+    );
+    try std.testing.expect(std.mem.allEqual(u8, &failure_scratch, 0));
+}
+
 test "IPC reads one bounded length-prefixed frame without trusting its body" {
     const secret = [_]u8{0x31} ** protocol.secret_length;
     const encoded = try protocol.encode(std.testing.allocator, secret, 8, "skills.list", "{}");

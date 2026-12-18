@@ -20,6 +20,7 @@ pub const windows_pipe_policy = .{
 
 pub fn readInheritedSecret(reader: *std.Io.Reader) ![protocol.secret_length]u8 {
     var secret: [protocol.secret_length]u8 = undefined;
+    errdefer std.crypto.secureZero(u8, &secret);
     reader.readSliceAll(&secret) catch return error.InvalidSecretChannel;
     _ = reader.takeByte() catch |err| switch (err) {
         error.EndOfStream => return secret,
@@ -27,6 +28,16 @@ pub fn readInheritedSecret(reader: *std.Io.Reader) ![protocol.secret_length]u8 {
     };
     std.crypto.secureZero(u8, &secret);
     return error.InvalidSecretChannel;
+}
+
+pub fn readInheritedSecretFile(
+    io: std.Io,
+    file: std.Io.File,
+    scratch: *[64]u8,
+) ![protocol.secret_length]u8 {
+    defer std.crypto.secureZero(u8, scratch);
+    var reader = file.readerStreaming(io, scratch);
+    return readInheritedSecret(&reader.interface);
 }
 
 pub fn validateLaunch(argv: []const []const u8, environment: []const []const u8) !void {

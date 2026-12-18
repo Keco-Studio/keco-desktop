@@ -24,6 +24,10 @@ pub fn validateAgentExecutable(io: std.Io, agent_file: std.Io.File) !void {
     }
 }
 
+pub fn initAgentEnvironment(allocator: std.mem.Allocator) std.process.Environ.Map {
+    return std.process.Environ.Map.init(allocator);
+}
+
 pub fn writeSecretToFile(
     io: std.Io,
     file: std.Io.File,
@@ -52,6 +56,7 @@ pub const NativeBackend = struct {
     connection: ?ipc.ClientConnection = null,
     runtime_path: []u8,
     owns_runtime_path: bool = true,
+    test_data_path: ?[]u8 = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) !NativeBackend {
         var executable_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -88,10 +93,29 @@ pub const NativeBackend = struct {
         };
     }
 
+    pub fn initForTest(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        test_data_path: []const u8,
+    ) !NativeBackend {
+        var self = try init(allocator, io);
+        errdefer self.deinit();
+        const runtime_path = try std.fs.path.join(allocator, &.{ test_data_path, "runtime" });
+        errdefer allocator.free(runtime_path);
+        const owned_test_data_path = try allocator.dupe(u8, test_data_path);
+        errdefer allocator.free(owned_test_data_path);
+        allocator.free(self.runtime_path);
+        self.runtime_path = runtime_path;
+        self.test_data_path = owned_test_data_path;
+        return self;
+    }
+
     pub fn deinit(self: *NativeBackend) void {
-        self.stopOwnedSession();
         if (!self.owns_runtime_path) return;
+        self.stopOwnedSession();
         self.allocator.free(self.runtime_path);
+        if (self.test_data_path) |path| self.allocator.free(path);
+        self.test_data_path = null;
         self.owns_runtime_path = false;
     }
 
@@ -112,8 +136,12 @@ pub const NativeBackend = struct {
             executable_dir_buffer[0..executable_dir_len],
             &agent_path_buffer,
         );
+        var environment = initAgentEnvironment(self.allocator);
+        defer environment.deinit();
+        if (self.test_data_path) |path| try environment.put("KECO_AGENT_TEST_DATA_PATH", path);
         var child = try std.process.spawn(self.io, .{
             .argv = &.{agent_path},
+            .environ_map = &environment,
             .stdin = .pipe,
             .stdout = .ignore,
             .stderr = if (builtin.mode == .Debug) .inherit else .ignore,
@@ -158,6 +186,37 @@ pub const NativeBackend = struct {
         self.connection = null;
         if (self.child) |*child| child.kill(self.io);
         self.child = null;
+        if (comptime builtin.os.tag != .windows) self.cleanupUnixEndpoint();
+    }
+
+    fn cleanupUnixEndpoint(self: *NativeBackend) void {
+        var lock_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const lock_path = std.fmt.bufPrint(
+            &lock_path_buffer,
+            "{s}/keco-agent-default.lock",
+            .{std.mem.trimEnd(u8, self.runtime_path, "/")},
+        ) catch return;
+        const lock_file = std.Io.Dir.cwd().createFile(self.io, lock_path, .{
+            .read = true,
+            .truncate = false,
+            .permissions = std.Io.File.Permissions.fromMode(0o600),
+            .lock = .exclusive,
+            .lock_nonblocking = true,
+        }) catch return;
+        defer {
+            lock_file.unlock(self.io);
+            lock_file.close(self.io);
+        }
+
+        var endpoint_buffer: [ipc.max_endpoint_name_bytes]u8 = undefined;
+        const endpoint = ipc.endpointName(.macos, "default", &endpoint_buffer) catch return;
+        var endpoint_path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const endpoint_path = std.fmt.bufPrint(
+            &endpoint_path_buffer,
+            "{s}/{s}",
+            .{ std.mem.trimEnd(u8, self.runtime_path, "/"), endpoint },
+        ) catch return;
+        std.Io.Dir.cwd().deleteFile(self.io, endpoint_path) catch {};
     }
 };
 
@@ -174,41 +233,57 @@ pub const Supervisor = struct {
     pub const readiness_delay_ns: u64 = 25 * std.time.ns_per_ms;
 
     allocator: std.mem.Allocator,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
     backend: Backend,
     state: State = .stopped,
     client: ?agent_client.Client = null,
     client_active: bool = false,
     consecutive_recovery_launches: u8 = 0,
+    recovery_pending: bool = false,
+    closing: std.atomic.Value(bool) = .init(false),
 
-    pub fn init(allocator: std.mem.Allocator, backend: Backend) Supervisor {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, backend: Backend) Supervisor {
         return .{
             .allocator = allocator,
+            .io = io,
             .backend = backend,
         };
     }
 
     pub fn start(self: *Supervisor) !void {
-        if (self.state != .stopped) return error.AgentUnavailable;
+        if (self.closing.load(.acquire)) return error.AgentUnavailable;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.closing.load(.acquire) or self.state != .stopped) return error.AgentUnavailable;
         try self.startSession();
     }
 
     pub fn call(self: *Supervisor, method: []const u8, body: []const u8) !agent_client.Reply {
-        if (self.state != .ready or !self.client_active) return error.AgentUnavailable;
+        if (self.closing.load(.acquire)) return error.AgentUnavailable;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.closing.load(.acquire)) return error.AgentUnavailable;
+        if (self.state != .ready or !self.client_active) {
+            if (!self.recovery_pending or !self.attemptRecovery()) return error.AgentUnavailable;
+        }
 
         const reply = self.client.?.call(method, body) catch {
             self.closeSession();
-            self.consecutive_recovery_launches += 1;
-            if (self.consecutive_recovery_launches <= max_recovery_launches) {
-                self.startSession() catch return error.AgentUnavailable;
-            }
+            self.recovery_pending = true;
+            _ = self.attemptRecovery();
             return error.AgentUnavailable;
         };
 
         self.consecutive_recovery_launches = 0;
+        self.recovery_pending = false;
         return reply;
     }
 
     pub fn deinit(self: *Supervisor) void {
+        self.closing.store(true, .release);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         if (self.state == .closed) return;
         if (self.client_active) self.closeSession();
         if (self.state == .starting) self.backend.stopFn(self.backend.context);
@@ -242,7 +317,7 @@ pub const Supervisor = struct {
                 continue;
             };
 
-            self.client = agent_client.Client.init(self.allocator, secret, transport);
+            self.client = agent_client.Client.init(self.allocator, self.io, secret, transport);
             self.client_active = true;
             self.state = .ready;
             std.crypto.secureZero(u8, &secret);
@@ -255,6 +330,17 @@ pub const Supervisor = struct {
         std.crypto.secureZero(u8, secret);
         self.backend.stopFn(self.backend.context);
         self.state = .stopped;
+    }
+
+    fn attemptRecovery(self: *Supervisor) bool {
+        if (self.consecutive_recovery_launches >= max_recovery_launches) return false;
+        self.consecutive_recovery_launches += 1;
+        self.startSession() catch {
+            self.recovery_pending = true;
+            return false;
+        };
+        self.recovery_pending = false;
+        return true;
     }
 
     fn closeSession(self: *Supervisor) void {

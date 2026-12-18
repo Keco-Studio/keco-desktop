@@ -30,23 +30,42 @@ pub const Reply = union(enum) {
 
 pub const Client = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
     secret: [protocol.secret_length]u8,
     next_request_id: u64 = 1,
     transport: Transport,
+    closing: std.atomic.Value(bool) = .init(false),
+    deinitialized: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, secret: [protocol.secret_length]u8, transport: Transport) Client {
+    pub fn init(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        secret: [protocol.secret_length]u8,
+        transport: Transport,
+    ) Client {
         return .{
             .allocator = allocator,
+            .io = io,
             .secret = secret,
             .transport = transport,
         };
     }
 
     pub fn deinit(self: *Client) void {
+        self.closing.store(true, .release);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.deinitialized) return;
         std.crypto.secureZero(u8, &self.secret);
+        self.deinitialized = true;
     }
 
     pub fn call(self: *Client, method: []const u8, body: []const u8) !Reply {
+        if (self.closing.load(.acquire)) return error.AgentUnavailable;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.closing.load(.acquire) or self.deinitialized) return error.AgentUnavailable;
         const request_id = self.next_request_id;
         if (request_id == 0 or request_id == std.math.maxInt(u64)) return error.RequestIdExhausted;
         self.next_request_id = request_id + 1;

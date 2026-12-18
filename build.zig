@@ -113,6 +113,7 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "product_version", product_version);
     options.addOption([]const u8, "web_commit", b.option([]const u8, "web-commit", "Keco Studio web commit") orelse "development");
     options.addOption([]const u8, "release_id", b.option([]const u8, "release-id", "Unified release correlation ID") orelse "development");
+    options.addOption(bool, "agent_test_data_path", false);
     const options_mod = options.createModule();
 
     const runner_mod = localModule(b, target, optimize, "src/runner.zig");
@@ -471,6 +472,43 @@ pub fn build(b: *std.Build) void {
     agent_lifecycle_acceptance_mod.addImport("protocol", agent_protocol_mod);
     const agent_lifecycle_acceptance = b.addTest(.{ .root_module = agent_lifecycle_acceptance_mod });
     test_step.dependOn(&b.addRunArtifact(agent_lifecycle_acceptance).step);
+
+    const process_test_options = b.addOptions();
+    process_test_options.addOption([]const u8, "product_version", "0.0.0-test");
+    process_test_options.addOption(bool, "agent_test_data_path", true);
+    const process_test_agent = addAgentExecutable(
+        b,
+        target,
+        optimize,
+        process_test_options.createModule(),
+        native_sdk_path,
+    );
+    const agent_process_acceptance_mod = localModule(
+        b,
+        target,
+        optimize,
+        "tests/agent_process_lifecycle_acceptance.test.zig",
+    );
+    agent_process_acceptance_mod.addImport("agent_client", agent_client_mod);
+    agent_process_acceptance_mod.addImport("agent_supervisor", agent_supervisor_mod);
+    if (target.result.os.tag == .windows) {
+        agent_process_acceptance_mod.linkSystemLibrary("ole32", .{});
+        agent_process_acceptance_mod.linkSystemLibrary("shell32", .{});
+    } else {
+        agent_process_acceptance_mod.link_libc = true;
+    }
+    const agent_process_acceptance = b.addTest(.{ .root_module = agent_process_acceptance_mod });
+    const stage_process_test_agent = b.addSystemCommand(&.{
+        "node",
+        "scripts/stage-agent-package.mjs",
+        "--run-sibling",
+        @tagName(target.result.os.tag),
+    });
+    stage_process_test_agent.addFileArg(agent_process_acceptance.getEmittedBin());
+    stage_process_test_agent.addFileArg(process_test_agent.getEmittedBin());
+    const run_agent_process_acceptance = b.addRunArtifact(agent_process_acceptance);
+    run_agent_process_acceptance.step.dependOn(&stage_process_test_agent.step);
+    test_step.dependOn(&run_agent_process_acceptance.step);
 }
 
 fn agentSupervisorModule(

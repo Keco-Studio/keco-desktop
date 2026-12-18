@@ -112,7 +112,7 @@ const DirectClient = struct {
             runtime_path,
             profile,
         );
-        self.inner = agent_client.Client.init(allocator, secret, self.connection.transport());
+        self.inner = agent_client.Client.init(allocator, io, secret, self.connection.transport());
         return self;
     }
 
@@ -167,7 +167,7 @@ const RealHostFixture = struct {
 
     fn supervisor(self: *RealHostFixture, secret: [protocol.secret_length]u8) agent_supervisor.Supervisor {
         self.pending_supervisor_secret = secret;
-        return agent_supervisor.Supervisor.init(self.allocator, self.backend());
+        return agent_supervisor.Supervisor.init(self.allocator, self.io, self.backend());
     }
 
     fn backend(self: *RealHostFixture) agent_supervisor.Backend {
