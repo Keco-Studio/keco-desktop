@@ -395,6 +395,12 @@ pub fn build(b: *std.Build) void {
     const agent_client_tests = b.addTest(.{ .root_module = agent_client_tests_mod });
     test_step.dependOn(&b.addRunArtifact(agent_client_tests).step);
 
+    const agent_status_mod = localModule(b, target, optimize, "src/agent_status.zig");
+    const agent_status_tests_mod = localModule(b, target, optimize, "tests/agent_status.test.zig");
+    agent_status_tests_mod.addImport("agent_status", agent_status_mod);
+    const agent_status_tests = b.addTest(.{ .root_module = agent_status_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(agent_status_tests).step);
+
     const agent_supervisor_mod = localModule(b, target, optimize, "src/agent_supervisor.zig");
     agent_supervisor_mod.addImport("agent_client", agent_client_mod);
     agent_supervisor_mod.addImport("protocol", agent_protocol_mod);
