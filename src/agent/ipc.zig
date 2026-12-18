@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const agent_client = @import("agent_client");
 const protocol = @import("protocol");
 
 pub const max_endpoint_name_bytes = 96;
@@ -82,6 +83,148 @@ pub fn endpointName(platform: Platform, profile: []const u8, output: []u8) ![]co
         .windows => std.fmt.bufPrint(output, "\\\\.\\pipe\\KecoAgent-{s}", .{profile}) catch error.NameTooLong,
     };
 }
+
+pub const ClientConnection = if (builtin.os.tag == .windows)
+    WindowsClientConnection
+else
+    UnixClientConnection;
+
+pub const UnixClientConnection = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    stream: std.Io.net.Stream,
+    closed: bool = false,
+
+    pub fn connect(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        runtime_path: []const u8,
+        profile: []const u8,
+    ) !UnixClientConnection {
+        if (comptime builtin.os.tag == .windows) return error.UnsupportedPlatform;
+
+        var endpoint_buffer: [max_endpoint_name_bytes]u8 = undefined;
+        const endpoint = try endpointName(.macos, profile, &endpoint_buffer);
+        var absolute_socket_buffer: [std.Io.net.UnixAddress.max_len]u8 = undefined;
+        const absolute_socket = std.fmt.bufPrint(
+            &absolute_socket_buffer,
+            "{s}/{s}",
+            .{ std.mem.trimEnd(u8, runtime_path, "/"), endpoint },
+        ) catch return error.NameTooLong;
+        const address = try std.Io.net.UnixAddress.init(absolute_socket);
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .stream = try address.connect(io),
+        };
+    }
+
+    pub fn transport(self: *UnixClientConnection) agent_client.Transport {
+        return .{
+            .context = self,
+            .exchangeFn = exchangeTransport,
+            .closeFn = closeTransport,
+        };
+    }
+
+    pub fn close(self: *UnixClientConnection) void {
+        if (self.closed) return;
+        self.stream.close(self.io);
+        self.closed = true;
+    }
+
+    fn exchangeTransport(context: *anyopaque, allocator: std.mem.Allocator, frame: []const u8) ![]u8 {
+        const self: *UnixClientConnection = @ptrCast(@alignCast(context));
+        if (self.closed) return error.ConnectionClosed;
+        var read_buffer: [16 * 1024]u8 = undefined;
+        var write_buffer: [16 * 1024]u8 = undefined;
+        var reader = self.stream.reader(self.io, &read_buffer);
+        var writer = self.stream.writer(self.io, &write_buffer);
+        try writeFrame(&writer.interface, frame);
+        return readFrame(allocator, &reader.interface);
+    }
+
+    fn closeTransport(context: *anyopaque) void {
+        const self: *UnixClientConnection = @ptrCast(@alignCast(context));
+        self.close();
+    }
+};
+
+pub const WindowsClientConnection = if (builtin.os.tag == .windows) struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    file: std.Io.File,
+    closed: bool = false,
+
+    pub fn connect(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        _: []const u8,
+        profile: []const u8,
+    ) !WindowsClientConnection {
+        const windows = std.os.windows;
+        var endpoint_buffer: [max_endpoint_name_bytes]u8 = undefined;
+        const endpoint = try endpointName(.windows, profile, &endpoint_buffer);
+        const endpoint_w = try std.unicode.utf8ToUtf16LeAllocZ(allocator, endpoint);
+        defer allocator.free(endpoint_w);
+        var security_attributes = windows.SECURITY_ATTRIBUTES{
+            .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
+            .lpSecurityDescriptor = null,
+            .bInheritHandle = .FALSE,
+        };
+        const handle = CreateFileW(
+            endpoint_w,
+            generic_read | generic_write,
+            0,
+            &security_attributes,
+            open_existing,
+            file_attribute_normal,
+            null,
+        );
+        if (handle == windows.INVALID_HANDLE_VALUE) return error.NamedPipeUnavailable;
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .file = .{ .handle = handle, .flags = .{ .nonblocking = false } },
+        };
+    }
+
+    pub fn transport(self: *WindowsClientConnection) agent_client.Transport {
+        return .{
+            .context = self,
+            .exchangeFn = exchangeTransport,
+            .closeFn = closeTransport,
+        };
+    }
+
+    pub fn close(self: *WindowsClientConnection) void {
+        if (self.closed) return;
+        self.file.close(self.io);
+        self.closed = true;
+    }
+
+    fn exchangeTransport(context: *anyopaque, allocator: std.mem.Allocator, frame: []const u8) ![]u8 {
+        const self: *WindowsClientConnection = @ptrCast(@alignCast(context));
+        if (self.closed) return error.ConnectionClosed;
+        var read_buffer: [16 * 1024]u8 = undefined;
+        var write_buffer: [16 * 1024]u8 = undefined;
+        var reader = self.file.readerStreaming(self.io, &read_buffer);
+        var writer = self.file.writerStreaming(self.io, &write_buffer);
+        try writeFrame(&writer.interface, frame);
+        return readFrame(allocator, &reader.interface);
+    }
+
+    fn closeTransport(context: *anyopaque) void {
+        const self: *WindowsClientConnection = @ptrCast(@alignCast(context));
+        self.close();
+    }
+} else struct {
+    pub fn connect(_: std.mem.Allocator, _: std.Io, _: []const u8, _: []const u8) !WindowsClientConnection {
+        return error.UnsupportedPlatform;
+    }
+
+    pub fn close(_: *WindowsClientConnection) void {}
+};
 
 pub const UnixListener = struct {
     io: std.Io,
@@ -246,6 +389,10 @@ pub const WindowsListener = if (builtin.os.tag == .windows) struct {
 };
 
 const security_descriptor_revision: u32 = 1;
+const generic_read: u32 = 0x8000_0000;
+const generic_write: u32 = 0x4000_0000;
+const open_existing: u32 = 3;
+const file_attribute_normal: u32 = 0x0000_0080;
 const pipe_access_duplex: u32 = 0x0000_0003;
 const file_flag_first_pipe_instance: u32 = 0x0008_0000;
 const pipe_type_byte: u32 = 0;
@@ -261,6 +408,15 @@ extern "advapi32" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
 ) callconv(.winapi) std.os.windows.BOOL;
 
 extern "kernel32" fn LocalFree(memory: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn CreateFileW(
+    name: [*:0]const u16,
+    desired_access: u32,
+    share_mode: u32,
+    security_attributes: ?*std.os.windows.SECURITY_ATTRIBUTES,
+    creation_disposition: u32,
+    flags_and_attributes: u32,
+    template_file: ?std.os.windows.HANDLE,
+) callconv(.winapi) std.os.windows.HANDLE;
 extern "kernel32" fn CreateNamedPipeW(
     name: [*:0]const u16,
     open_mode: u32,

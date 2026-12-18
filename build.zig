@@ -391,6 +391,7 @@ pub fn build(b: *std.Build) void {
 
     const agent_ipc_mod = localModule(b, target, optimize, "src/agent/ipc.zig");
     agent_ipc_mod.addImport("protocol", agent_protocol_mod);
+    agent_ipc_mod.addImport("agent_client", agent_client_mod);
     const agent_ipc_tests_mod = localModule(b, target, optimize, "tests/agent_ipc.test.zig");
     agent_ipc_tests_mod.addImport("ipc", agent_ipc_mod);
     agent_ipc_tests_mod.addImport("protocol", agent_protocol_mod);
@@ -447,6 +448,9 @@ fn addAgentExecutable(
     host_mod.addImport("protocol", protocol_mod);
     const ipc_mod = localModule(b, target, optimize, "src/agent/ipc.zig");
     ipc_mod.addImport("protocol", protocol_mod);
+    const client_mod = localModule(b, target, optimize, "src/agent_client.zig");
+    client_mod.addImport("protocol", protocol_mod);
+    ipc_mod.addImport("agent_client", client_mod);
     const types_mod = localModule(b, target, optimize, "src/skills/types.zig");
     const store_mod = localModule(b, target, optimize, "src/skills/store.zig");
     store_mod.addImport("types", types_mod);
