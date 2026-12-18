@@ -400,6 +400,23 @@ pub fn build(b: *std.Build) void {
     agent_service_tests_mod.addImport("store", skill_store_mod);
     const agent_service_tests = b.addTest(.{ .root_module = agent_service_tests_mod });
     test_step.dependOn(&b.addRunArtifact(agent_service_tests).step);
+
+    const native_installer_acceptance_mod = localModule(b, target, optimize, "tests/native_skill_installer_acceptance.test.zig");
+    native_installer_acceptance_mod.addImport("archive", skill_archive_mod);
+    native_installer_acceptance_mod.addImport("catalog", skill_catalog_mod);
+    native_installer_acceptance_mod.addImport("host", agent_host_mod);
+    native_installer_acceptance_mod.addImport("installer", skill_installer_mod);
+    native_installer_acceptance_mod.addImport("protocol", agent_protocol_mod);
+    native_installer_acceptance_mod.addImport("service", agent_service_mod);
+    native_installer_acceptance_mod.addImport("store", skill_store_mod);
+    native_installer_acceptance_mod.addImport("types", skill_types_mod);
+    native_installer_acceptance_mod.addImport("verifier", skill_verifier_mod);
+    native_installer_acceptance_mod.addIncludePath(b.path("third_party/miniz"));
+    native_installer_acceptance_mod.addCSourceFile(.{ .file = b.path("third_party/miniz/miniz.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    native_installer_acceptance_mod.addCSourceFile(.{ .file = b.path("src/skills/miniz_bridge.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME", "-DKECO_MINIZ_TEST_WRITER" } });
+    native_installer_acceptance_mod.link_libc = true;
+    const native_installer_acceptance = b.addTest(.{ .root_module = native_installer_acceptance_mod });
+    test_step.dependOn(&b.addRunArtifact(native_installer_acceptance).step);
 }
 
 fn addAgentExecutable(
