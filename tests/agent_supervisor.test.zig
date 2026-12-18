@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const agent_client = @import("agent_client");
 const agent_supervisor = @import("agent_supervisor");
 const protocol = @import("protocol");
@@ -300,4 +301,75 @@ test "deinit zeroes the active secret and is idempotent" {
     try std.testing.expectEqualSlices(u8, &zero_secret, active_secret);
     try std.testing.expectEqual(@as(usize, 1), fake.close_calls);
     try std.testing.expectEqual(@as(usize, 1), fake.stop_calls);
+}
+
+test "native backend deinit releases its runtime path only once" {
+    var backend = agent_supervisor.NativeBackend{
+        .allocator = std.testing.allocator,
+        .io = std.testing.io,
+        .runtime_path = try std.testing.allocator.dupe(u8, "runtime"),
+    };
+
+    backend.deinit();
+    backend.deinit();
+}
+
+test "native backend requires an executable regular file outside Windows" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const agent_file = try tmp.dir.createFile(std.testing.io, "KecoAgent", .{});
+    defer agent_file.close(std.testing.io);
+
+    try agent_file.setPermissions(std.testing.io, std.Io.File.Permissions.fromMode(0o600));
+    try std.testing.expectError(
+        error.AgentExecutableNotExecutable,
+        agent_supervisor.validateAgentExecutable(std.testing.io, agent_file),
+    );
+
+    try agent_file.setPermissions(std.testing.io, std.Io.File.Permissions.fromMode(0o700));
+    try agent_supervisor.validateAgentExecutable(std.testing.io, agent_file);
+}
+
+test "writing the launch secret clears writer scratch after success" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const secret = [_]u8{0x5a} ** protocol.secret_length;
+    var scratch = [_]u8{0xa5} ** protocol.secret_length;
+
+    const secret_file = try tmp.dir.createFile(std.testing.io, "secret", .{});
+    defer secret_file.close(std.testing.io);
+    try agent_supervisor.writeSecretToFile(std.testing.io, secret_file, &secret, &scratch);
+
+    try std.testing.expect(std.mem.allEqual(u8, &scratch, 0));
+    const written = try tmp.dir.readFileAlloc(
+        std.testing.io,
+        "secret",
+        std.testing.allocator,
+        .limited(protocol.secret_length + 1),
+    );
+    defer std.testing.allocator.free(written);
+    try std.testing.expectEqualSlices(u8, &secret, written);
+}
+
+test "writing the launch secret clears writer scratch after failure" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "read-only", .data = "" });
+    const read_only_file = try tmp.dir.openFile(std.testing.io, "read-only", .{});
+    defer read_only_file.close(std.testing.io);
+    const secret = [_]u8{0x5a} ** protocol.secret_length;
+    var scratch = [_]u8{0xa5} ** protocol.secret_length;
+
+    if (agent_supervisor.writeSecretToFile(
+        std.testing.io,
+        read_only_file,
+        &secret,
+        &scratch,
+    )) |_| {
+        return error.ExpectedWriteFailure;
+    } else |_| {}
+
+    try std.testing.expect(std.mem.allEqual(u8, &scratch, 0));
 }

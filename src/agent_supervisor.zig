@@ -16,6 +16,26 @@ pub fn siblingAgentPath(
     } catch error.NameTooLong;
 }
 
+pub fn validateAgentExecutable(io: std.Io, agent_file: std.Io.File) !void {
+    const stat = try agent_file.stat(io);
+    if (stat.kind != .file) return error.AgentExecutableNotRegularFile;
+    if (comptime builtin.os.tag != .windows) {
+        if (stat.permissions.toMode() & 0o111 == 0) return error.AgentExecutableNotExecutable;
+    }
+}
+
+pub fn writeSecretToFile(
+    io: std.Io,
+    file: std.Io.File,
+    secret: *const [protocol.secret_length]u8,
+    scratch: *[protocol.secret_length]u8,
+) !void {
+    defer std.crypto.secureZero(u8, scratch);
+    var writer = file.writerStreaming(io, scratch);
+    try writer.interface.writeAll(secret);
+    try writer.interface.flush();
+}
+
 pub const Backend = struct {
     context: *anyopaque,
     randomFn: *const fn (*anyopaque, []u8) anyerror!void,
@@ -31,6 +51,7 @@ pub const NativeBackend = struct {
     child: ?std.process.Child = null,
     connection: ?ipc.ClientConnection = null,
     runtime_path: []u8,
+    owns_runtime_path: bool = true,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) !NativeBackend {
         var executable_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -43,7 +64,7 @@ pub const NativeBackend = struct {
         );
         const agent_file = try std.Io.Dir.cwd().openFile(io, agent_path, .{});
         defer agent_file.close(io);
-        if ((try agent_file.stat(io)).kind != .file) return error.AgentExecutableNotRegularFile;
+        try validateAgentExecutable(io, agent_file);
 
         const agent_data_path = try data_path.resolve(allocator);
         defer allocator.free(agent_data_path);
@@ -69,7 +90,9 @@ pub const NativeBackend = struct {
 
     pub fn deinit(self: *NativeBackend) void {
         self.stopOwnedSession();
+        if (!self.owns_runtime_path) return;
         self.allocator.free(self.runtime_path);
+        self.owns_runtime_path = false;
     }
 
     fn random(context: *anyopaque, output: []u8) anyerror!void {
@@ -103,9 +126,7 @@ pub const NativeBackend = struct {
             child.stdin = null;
             defer secret_pipe.close(self.io);
             var write_buffer: [protocol.secret_length]u8 = undefined;
-            var writer = secret_pipe.writerStreaming(self.io, &write_buffer);
-            try writer.interface.writeAll(&secret);
-            try writer.interface.flush();
+            try writeSecretToFile(self.io, secret_pipe, &secret, &write_buffer);
         }
         self.child = child;
     }
