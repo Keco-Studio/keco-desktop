@@ -5,10 +5,20 @@ const store_module = @import("store");
 
 const max_request_bytes = 64 * 1024;
 
+pub const CatalogRefresher = struct {
+    context: *anyopaque,
+    refreshFn: *const fn (*anyopaque) anyerror!void,
+
+    fn refresh(self: CatalogRefresher) !void {
+        try self.refreshFn(self.context);
+    }
+};
+
 pub const NativeSkillService = struct {
     allocator: std.mem.Allocator,
     store: *store_module.Store,
     installer: *installer_module.Installer,
+    catalog_refresher: ?CatalogRefresher = null,
     response: ?[]u8 = null,
 
     pub fn init(
@@ -28,6 +38,10 @@ pub const NativeSkillService = struct {
         return .{ .context = self, .recoverFn = recover, .dispatchFn = dispatch };
     }
 
+    pub fn setCatalogRefresher(self: *NativeSkillService, refresher: CatalogRefresher) void {
+        self.catalog_refresher = refresher;
+    }
+
     fn recover(context: *anyopaque) anyerror!void {
         const self: *NativeSkillService = @ptrCast(@alignCast(context));
         try self.installer.recover();
@@ -39,7 +53,7 @@ pub const NativeSkillService = struct {
         self.clearResponse();
         return switch (method) {
             .skills_list => self.list(body),
-            .skills_refresh => error.CatalogUnavailable,
+            .skills_refresh => self.refreshCatalog(body),
             .skills_prepare_install => self.prepare(.install, body),
             .skills_prepare_upgrade => self.prepare(.upgrade, body),
             .skills_approve => self.approve(body),
@@ -47,6 +61,14 @@ pub const NativeSkillService = struct {
             .skills_set_enabled => self.setEnabled(body),
             .skills_uninstall => self.uninstall(body),
         };
+    }
+
+    fn refreshCatalog(self: *NativeSkillService, body: []const u8) ![]const u8 {
+        var parsed = try parseObject(self.allocator, body, &.{});
+        defer parsed.deinit();
+        const refresher = self.catalog_refresher orelse return error.CatalogUnavailable;
+        try refresher.refresh();
+        return "{}";
     }
 
     fn list(self: *NativeSkillService, body: []const u8) ![]const u8 {

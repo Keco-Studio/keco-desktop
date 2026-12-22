@@ -47,9 +47,7 @@ fn manifestFor(allocator: std.mem.Allocator, skill_body: []const u8, id: []const
     var digest: [32]u8 = undefined;
     Sha256.hash(skill_body, &digest, .{});
     const digest_hex = std.fmt.bytesToHex(digest, .lower);
-    return std.fmt.allocPrint(allocator,
-        "{{\"schemaVersion\":1,\"id\":\"{s}\",\"displayName\":\"Map\",\"version\":\"{s}\",\"description\":\"Map\",\"entry\":\"SKILL.md\",\"minRuntimeVersion\":\"1.0.0\",\"requiredMcp\":[\"keco\"],\"permissions\":[\"prompt:inject\"],\"files\":{{\"SKILL.md\":\"sha256:{s}\"{s}}}}}",
-        .{ id, version, &digest_hex, extra_file orelse "" });
+    return std.fmt.allocPrint(allocator, "{{\"schemaVersion\":1,\"id\":\"{s}\",\"displayName\":\"Map\",\"version\":\"{s}\",\"description\":\"Map\",\"entry\":\"SKILL.md\",\"minRuntimeVersion\":\"1.0.0\",\"requiredMcp\":[\"keco\"],\"permissions\":[\"prompt:inject\"],\"files\":{{\"SKILL.md\":\"sha256:{s}\"{s}}}}}", .{ id, version, &digest_hex, extra_file orelse "" });
 }
 
 test "verifier rejects archive hash mismatch before writing" {
@@ -61,8 +59,7 @@ test "verifier rejects archive hash mismatch before writing" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const checked = verifier.Verifier.init(kp.public_key.toBytes());
-    try std.testing.expectError(error.HashMismatch,
-        checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
+    try std.testing.expectError(error.HashMismatch, checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
     try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(std.testing.io, "SKILL.md", .{}));
 }
 
@@ -97,18 +94,15 @@ test "verifier rejects undeclared and missing files" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const checked = verifier.Verifier.init(kp.public_key.toBytes());
-    try std.testing.expectError(error.UndeclaredFile,
-        checked.verifyAndExtract(allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
+    try std.testing.expectError(error.UndeclaredFile, checked.verifyAndExtract(allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
 
-    const missing_manifest = try manifestFor(allocator, skill, "keco-create-map", "1.2.0",
-        ",\"references/missing.md\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"");
+    const missing_manifest = try manifestFor(allocator, skill, "keco-create-map", "1.2.0", ",\"references/missing.md\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"");
     defer allocator.free(missing_manifest);
     const missing_bytes = try zip(allocator, &.{ .{ .name = "keco-skill.json", .body = missing_manifest }, .{ .name = "SKILL.md", .body = skill } });
     defer allocator.free(missing_bytes);
     const missing_signature = (try kp.sign(missing_bytes, null)).toBytes();
     const missing_entry = try entryFor(missing_bytes, "keco-create-map", "1.2.0");
-    try std.testing.expectError(error.MissingFile,
-        checked.verifyAndExtract(allocator, std.testing.io, missing_bytes, &missing_signature, missing_entry, tmp.dir));
+    try std.testing.expectError(error.MissingFile, checked.verifyAndExtract(allocator, std.testing.io, missing_bytes, &missing_signature, missing_entry, tmp.dir));
 }
 
 test "verifier rejects catalog and manifest identity mismatch" {
@@ -124,8 +118,7 @@ test "verifier rejects catalog and manifest identity mismatch" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const checked = verifier.Verifier.init(kp.public_key.toBytes());
-    try std.testing.expectError(error.PackageIdentityMismatch,
-        checked.verifyAndExtract(allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
+    try std.testing.expectError(error.PackageIdentityMismatch, checked.verifyAndExtract(allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
 }
 
 test "verifier rejects malformed and one-byte-tampered package signatures" {
@@ -136,11 +129,9 @@ test "verifier rejects malformed and one-byte-tampered package signatures" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const checked = verifier.Verifier.init(kp.public_key.toBytes());
-    try std.testing.expectError(error.InvalidPackageSignature,
-        checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, signature[0..63], entry, tmp.dir));
+    try std.testing.expectError(error.InvalidPackageSignature, checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, signature[0..63], entry, tmp.dir));
     signature[0] ^= 1;
-    try std.testing.expectError(error.InvalidPackageSignature,
-        checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
+    try std.testing.expectError(error.InvalidPackageSignature, checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, &signature, entry, tmp.dir));
 }
 
 test "packaging fixture package verifies and extracts without translation" {
@@ -161,6 +152,21 @@ test "packaging fixture package verifies and extracts without translation" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const checked = verifier.Verifier.init(public_key);
+    const metadata = try checked.inspectPackage(
+        std.testing.allocator,
+        bytes,
+        signature,
+        catalog_entry.?,
+        "1.0.0",
+    );
+    var expected_manifest_digest: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected_manifest_digest, "93975761b6747d15eec317d4b09cf6cd2fa408b524033ee8c3a98849684ab811");
+    try std.testing.expectEqual(expected_manifest_digest, metadata.manifest_digest);
+    var expected_permissions_digest: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected_permissions_digest, "e35ae10a5ee2c92d59d3d94e93cf047312c35b09acb94ffdc955e23ad720ba29");
+    try std.testing.expectEqual(expected_permissions_digest, metadata.permissions_digest);
+    try std.testing.expect(metadata.runtime_compatible);
+    try std.testing.expect(metadata.requires_keco_mcp);
     try checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, signature, catalog_entry.?, tmp.dir);
     const output = try tmp.dir.openFile(std.testing.io, "SKILL.md", .{});
     output.close(std.testing.io);

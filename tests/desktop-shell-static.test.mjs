@@ -327,6 +327,9 @@ test('desktop release workflow is owned at the repository root', () => {
   assert.match(workflow, /hdiutil detach -quiet -force "\$mount_point" \|\| true/);
   assert.equal((build.match(/\.win32_manifest = nativeSdkPath\(b, native_sdk_path, "assets\/native-sdk\.manifest"\);/g) ?? []).length, 3);
   assert.match(workflow, /-Dsupabase-anon-key="\$\{\{ secrets\.NEXT_PUBLIC_SUPABASE_ANON_KEY \}\}"/);
+  assert.match(workflow, /SKILL_PUBLIC_KEY_HEX: "\$\{\{ vars\.KECO_SKILL_ED25519_PUBLIC_KEY_HEX \}\}"/);
+  assert.equal((workflow.match(/-Dskill-public-key-hex=/g) ?? []).length, 6);
+  assert.match(workflow, /\^\[0-9a-f\]\{64\}\$/);
   assert.equal((workflow.match(/zig build test /g) ?? []).length, 3);
 });
 

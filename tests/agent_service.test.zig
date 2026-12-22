@@ -40,6 +40,44 @@ const FakePipeline = struct {
     }
 };
 
+const FakeRefresher = struct {
+    refresh_count: usize = 0,
+
+    fn interface(self: *FakeRefresher) service.CatalogRefresher {
+        return .{ .context = self, .refreshFn = refresh };
+    }
+
+    fn refresh(context: *anyopaque) anyerror!void {
+        const self: *FakeRefresher = @ptrCast(@alignCast(context));
+        self.refresh_count += 1;
+    }
+};
+
+test "native service delegates a strict empty catalog refresh request" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var durable = try store.Store.open(std.testing.allocator, std.testing.io, tmp.dir);
+    defer durable.deinit();
+    var pipeline = FakePipeline{};
+    var engine = installer.Installer.init(std.testing.allocator, std.testing.io, &durable, pipeline.interface());
+    defer engine.deinit();
+    var subject = service.NativeSkillService.init(std.testing.allocator, &durable, &engine);
+    defer subject.deinit();
+    var refresher = FakeRefresher{};
+    subject.setCatalogRefresher(refresher.interface());
+    const api = subject.interface();
+
+    try std.testing.expectEqualStrings(
+        "{}",
+        try api.dispatchFn(api.context, .skills_refresh, "{}"),
+    );
+    try std.testing.expectEqual(@as(usize, 1), refresher.refresh_count);
+    try std.testing.expectError(
+        error.InvalidRequest,
+        api.dispatchFn(api.context, .skills_refresh, "{\"url\":\"https://evil.example\"}"),
+    );
+}
+
 test "prepare returns only verified confirmation intent fields" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

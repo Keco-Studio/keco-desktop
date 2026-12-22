@@ -7,6 +7,23 @@ const types = @import("types");
 const Ed25519 = std.crypto.sign.Ed25519;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
+pub const VerifiedPackage = struct {
+    manifest_digest: [Sha256.digest_length]u8,
+    permissions_digest: [Sha256.digest_length]u8,
+    runtime_compatible: bool,
+    requires_keco_mcp: bool,
+};
+
+const VerifiedArchive = struct {
+    inspected: archive.Inspection,
+    metadata: VerifiedPackage,
+
+    fn deinit(self: *VerifiedArchive) void {
+        self.inspected.deinit();
+        self.* = undefined;
+    }
+};
+
 pub const Verifier = struct {
     public_key: [Ed25519.PublicKey.encoded_length]u8,
 
@@ -23,6 +40,32 @@ pub const Verifier = struct {
         entry: catalog.Entry,
         staging_dir: std.Io.Dir,
     ) !void {
+        var verified = try self.inspectVerified(allocator, archive_bytes, signature_bytes, entry, null);
+        defer verified.deinit();
+        try verified.inspected.extractInto(io, staging_dir);
+    }
+
+    pub fn inspectPackage(
+        self: Verifier,
+        allocator: std.mem.Allocator,
+        archive_bytes: []const u8,
+        signature_bytes: []const u8,
+        entry: catalog.Entry,
+        current_runtime_version: []const u8,
+    ) !VerifiedPackage {
+        var verified = try self.inspectVerified(allocator, archive_bytes, signature_bytes, entry, current_runtime_version);
+        defer verified.deinit();
+        return verified.metadata;
+    }
+
+    fn inspectVerified(
+        self: Verifier,
+        allocator: std.mem.Allocator,
+        archive_bytes: []const u8,
+        signature_bytes: []const u8,
+        entry: catalog.Entry,
+        current_runtime_version: ?[]const u8,
+    ) !VerifiedArchive {
         var archive_digest: [Sha256.digest_length]u8 = undefined;
         Sha256.hash(archive_bytes, &archive_digest, .{});
         if (!std.crypto.timing_safe.eql([Sha256.digest_length]u8, archive_digest, entry.archive_sha256))
@@ -30,7 +73,7 @@ pub const Verifier = struct {
         try verifySignature(archive_bytes, signature_bytes, self.public_key);
 
         var inspected = try archive.Archive.inspect(allocator, archive_bytes);
-        defer inspected.deinit();
+        errdefer inspected.deinit();
         var manifest_entry: ?archive.File = null;
         for (inspected.files) |file| {
             if (std.mem.eql(u8, file.path.value, "keco-skill.json")) manifest_entry = file;
@@ -54,7 +97,20 @@ pub const Verifier = struct {
             try verifyFile(allocator, &inspected, file, expected_digest, package_manifest.id.slice());
         }
         if (package_file_count != package_manifest.fileCount()) return error.MissingFile;
-        try inspected.extractInto(io, staging_dir);
+        var manifest_digest: [Sha256.digest_length]u8 = undefined;
+        Sha256.hash(manifest_bytes, &manifest_digest, .{});
+        return .{
+            .inspected = inspected,
+            .metadata = .{
+                .manifest_digest = manifest_digest,
+                .permissions_digest = package_manifest.permissionsDigest(),
+                .runtime_compatible = if (current_runtime_version) |version|
+                    try package_manifest.runtimeCompatible(version)
+                else
+                    true,
+                .requires_keco_mcp = package_manifest.requiresMcp(.keco),
+            },
+        };
     }
 };
 
