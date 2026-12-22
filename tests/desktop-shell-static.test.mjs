@@ -12,11 +12,12 @@ test('desktop runtime protocol declares only implemented origin-scoped capabilit
 
   assert.deepEqual(protocol, {
     schemaVersion: 1,
-    protocolVersion: 2,
+    protocolVersion: 3,
     capabilities: [
       'desktop.begin_google_oauth',
       'desktop.open_external_url',
       'desktop.save_file.v1',
+      'desktop.skills.v1',
     ],
   });
   assert.deepEqual(
@@ -36,6 +37,14 @@ test('desktop runtime protocol declares only implemented origin-scoped capabilit
       'desktop.save_file_chunk',
       'desktop.save_file_finish',
       'desktop.save_file_cancel',
+    ],
+    'desktop.skills.v1': [
+      'desktop.skills_list',
+      'desktop.skills_refresh_catalog',
+      'desktop.skills_install',
+      'desktop.skills_upgrade',
+      'desktop.skills_set_enabled',
+      'desktop.skills_uninstall',
     ],
   };
   for (const capability of protocol.capabilities) {
@@ -82,6 +91,14 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
       'desktop.ai_credentials_status',
       'desktop.ai_credentials_set',
       'desktop.ai_credentials_delete',
+    ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
+    ...[
+      'desktop.skills_list',
+      'desktop.skills_refresh_catalog',
+      'desktop.skills_install',
+      'desktop.skills_upgrade',
+      'desktop.skills_set_enabled',
+      'desktop.skills_uninstall',
     ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
   ]);
   assert.deepEqual(manifest.security.navigation.allowed_origins, ['https://keco-studio-main.vercel.app']);
@@ -141,7 +158,7 @@ test('desktop shell opens the fixed production URL with one narrow OAuth bridge 
   assert.doesNotMatch(source, /window\.zero|frontend\/|productionSource|std\.debug\.print/);
 });
 
-test('desktop exposes only one fixed read-only Agent status command', () => {
+test('desktop exposes fixed Agent status and Skill management commands', () => {
   const source = read('src/main.zig');
   const build = read('build.zig');
   const staging = read('scripts/stage-agent-package.mjs');
@@ -158,6 +175,12 @@ test('desktop exposes only one fixed read-only Agent status command', () => {
     'desktop.ai_credentials_status',
     'desktop.ai_credentials_set',
     'desktop.ai_credentials_delete',
+    'desktop.skills_list',
+    'desktop.skills_refresh_catalog',
+    'desktop.skills_install',
+    'desktop.skills_upgrade',
+    'desktop.skills_set_enabled',
+    'desktop.skills_uninstall',
   ];
 
   assert.equal((source.match(/agent_supervisor:\s*\?[^=\n]*Supervisor\s*=\s*null/g) ?? []).length, 1);
@@ -179,7 +202,7 @@ test('desktop exposes only one fixed read-only Agent status command', () => {
   const bridge = source.slice(source.indexOf('fn bridge('), source.indexOf('fn getRuntimeInfo('));
   const handlerNames = [...bridge.matchAll(/\.name = "([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(handlerNames, commandNames);
-  assert.match(source, /bridge_handlers: \[11\]native_sdk\.bridge\.AsyncHandler/);
+  assert.match(source, /bridge_handlers: \[17\]native_sdk\.bridge\.AsyncHandler/);
   assert.deepEqual(manifest.bridge.commands.map(({ name }) => name), commandNames);
   assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url', 'credentials']);
   const agentHandler = source.slice(source.indexOf('fn getAgentStatus('), source.indexOf('fn beginGoogleOAuth('));
@@ -190,6 +213,15 @@ test('desktop exposes only one fixed read-only Agent status command', () => {
     manifest.bridge.commands.filter(({ name }) => /agent/i.test(name)),
     [{ name: 'desktop.get_agent_status', origins: ['https://keco-studio-main.vercel.app'] }],
   );
+  assert.deepEqual(
+    manifest.bridge.commands.filter(({ name }) => /skills_/i.test(name)),
+    commandNames.slice(-6).map((name) => ({
+      name,
+      origins: ['https://keco-studio-main.vercel.app'],
+    })),
+  );
+  assert.match(source, /skill_bridge\.executePreparedMutation/);
+  assert.doesNotMatch(source, /supervisor\.call\([^\n]*invocation\.request\.payload/);
   assert.doesNotMatch(`${source}\n${build}\n${staging}`, /KECO_AGENT_PATH/);
 });
 

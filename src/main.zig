@@ -5,6 +5,7 @@ const runner = @import("runner");
 const native_sdk = @import("native_sdk");
 const agent_supervisor_module = @import("agent_supervisor");
 const agent_status = @import("agent_status");
+const skill_bridge = @import("skill_bridge");
 const oauth = @import("oauth.zig");
 const config = @import("config.zig");
 const url_policy = @import("url_policy.zig");
@@ -42,7 +43,7 @@ const App = struct {
     handoff_len: usize = 0,
     transfers: file_transfer.TransferManager,
     credentials: ai_credentials.Manager = .{},
-    bridge_handlers: [11]native_sdk.bridge.AsyncHandler = undefined,
+    bridge_handlers: [17]native_sdk.bridge.AsyncHandler = undefined,
 
     fn app(self: *@This()) native_sdk.App {
         return .{
@@ -120,6 +121,12 @@ const App = struct {
                 .context = self,
                 .invoke_fn = aiCredentialsDelete,
             },
+            .{ .name = "desktop.skills_list", .context = self, .invoke_fn = skillsList },
+            .{ .name = "desktop.skills_refresh_catalog", .context = self, .invoke_fn = skillsRefreshCatalog },
+            .{ .name = "desktop.skills_install", .context = self, .invoke_fn = skillsInstall },
+            .{ .name = "desktop.skills_upgrade", .context = self, .invoke_fn = skillsUpgrade },
+            .{ .name = "desktop.skills_set_enabled", .context = self, .invoke_fn = skillsSetEnabled },
+            .{ .name = "desktop.skills_uninstall", .context = self, .invoke_fn = skillsUninstall },
         };
         return .{
             .policy = .{ .enabled = true, .commands = &bridge_policies },
@@ -163,6 +170,128 @@ const App = struct {
         };
         defer self.allocator.free(public_json);
         try responder.success(invocation.request.id, public_json);
+    }
+
+    fn skillsList(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        var reply = skill_bridge.dispatch(self.allocator, self.skillAgent(), .list, invocation.request.payload) catch |err| {
+            try skillFailure(responder, invocation.request.id, err);
+            return;
+        };
+        defer reply.deinit(self.allocator);
+        switch (reply) {
+            .failure => |code| try responder.fail(invocation.request.id, .handler_failed, code),
+            .success => |body| {
+                const public_json = agent_status.mapAgentReply(self.allocator, body) catch {
+                    try responder.fail(invocation.request.id, .handler_failed, "invalid_agent_response");
+                    return;
+                };
+                defer self.allocator.free(public_json);
+                try responder.success(invocation.request.id, public_json);
+            },
+        }
+    }
+
+    fn skillsRefreshCatalog(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        try self.forwardSkill(.refresh_catalog, invocation, responder, "{\"status\":\"refreshed\"}");
+    }
+
+    fn skillsInstall(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        try self.preparedSkillMutation(.install, invocation, responder);
+    }
+
+    fn skillsUpgrade(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        try self.preparedSkillMutation(.upgrade, invocation, responder);
+    }
+
+    fn skillsSetEnabled(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        try self.forwardSkill(.set_enabled, invocation, responder, "{\"status\":\"completed\"}");
+    }
+
+    fn skillsUninstall(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
+        const self: *App = @ptrCast(@alignCast(context));
+        var confirmation_context = SkillConfirmationContext{ .app = self, .action = .uninstall };
+        var reply = skill_bridge.executeUninstall(
+            self.allocator,
+            self.skillAgent(),
+            invocation.request.payload,
+            confirmation_context.interface(),
+        ) catch |err| {
+            try skillFailure(responder, invocation.request.id, err);
+            return;
+        };
+        defer reply.deinit(self.allocator);
+        try respondSkillReply(responder, invocation.request.id, reply, null);
+    }
+
+    fn preparedSkillMutation(
+        self: *App,
+        command: skill_bridge.Command,
+        invocation: native_sdk.bridge.Invocation,
+        responder: native_sdk.bridge.AsyncResponder,
+    ) !void {
+        var confirmation_context = SkillConfirmationContext{
+            .app = self,
+            .action = if (command == .install) .install else .upgrade,
+        };
+        const now_ns = std.Io.Clock.awake.now(self.io).nanoseconds;
+        var reply = skill_bridge.executePreparedMutation(
+            self.allocator,
+            self.skillAgent(),
+            command,
+            invocation.request.payload,
+            now_ns,
+            confirmation_context.interface(),
+        ) catch |err| {
+            try skillFailure(responder, invocation.request.id, err);
+            return;
+        };
+        defer reply.deinit(self.allocator);
+        try respondSkillReply(responder, invocation.request.id, reply, null);
+    }
+
+    fn forwardSkill(
+        self: *App,
+        command: skill_bridge.Command,
+        invocation: native_sdk.bridge.Invocation,
+        responder: native_sdk.bridge.AsyncResponder,
+        success_json: []const u8,
+    ) !void {
+        var reply = skill_bridge.dispatch(
+            self.allocator,
+            self.skillAgent(),
+            command,
+            invocation.request.payload,
+        ) catch |err| {
+            try skillFailure(responder, invocation.request.id, err);
+            return;
+        };
+        defer reply.deinit(self.allocator);
+        try respondSkillReply(responder, invocation.request.id, reply, success_json);
+    }
+
+    fn skillAgent(self: *App) skill_bridge.AgentCaller {
+        return .{ .context = self, .call_fn = callSkillAgent };
+    }
+
+    fn callSkillAgent(
+        context: *anyopaque,
+        allocator: std.mem.Allocator,
+        method: []const u8,
+        body: []const u8,
+    ) !skill_bridge.Reply {
+        const self: *App = @ptrCast(@alignCast(context));
+        _ = allocator;
+        const supervisor = self.agent_supervisor orelse return error.AgentUnavailable;
+        const reply = try supervisor.call(method, body);
+        return switch (reply) {
+            .success => |success| .{ .success = success },
+            .failure => |failure| .{ .failure = failure },
+        };
     }
 
     fn beginGoogleOAuth(context: *anyopaque, invocation: native_sdk.bridge.Invocation, responder: native_sdk.bridge.AsyncResponder) !void {
@@ -649,6 +778,65 @@ fn respondCredentialFailure(
     try responder.fail(id, .handler_failed, message);
 }
 
+const SkillConfirmationContext = struct {
+    const Action = enum { install, upgrade, uninstall };
+
+    app: *App,
+    action: Action,
+
+    fn interface(self: *SkillConfirmationContext) skill_bridge.Confirmation {
+        return .{ .context = self, .ask_fn = ask };
+    }
+
+    fn ask(context: *anyopaque, intent: skill_bridge.ConfirmationIntent) anyerror!bool {
+        const self: *SkillConfirmationContext = @ptrCast(@alignCast(context));
+        const runtime = self.app.runtime orelse return error.RuntimeUnavailable;
+        var detail_buffer: [256]u8 = undefined;
+        const detail = try std.fmt.bufPrint(
+            &detail_buffer,
+            "{s} · {s}",
+            .{ intent.skill_id, intent.target_version },
+        );
+        const copy = switch (self.action) {
+            .install => .{ .title = "Install Skill?", .message = "Keco Studio verified this official Skill and is ready to install it.", .primary = "Install" },
+            .upgrade => .{ .title = "Upgrade Skill?", .message = "Keco Studio verified this official Skill update and is ready to install it.", .primary = "Upgrade" },
+            .uninstall => .{ .title = "Uninstall Skill?", .message = "This removes the selected Skill from this device.", .primary = "Uninstall" },
+        };
+        const answer = try runtime.showMessageDialog(.{
+            .style = .warning,
+            .title = copy.title,
+            .message = copy.message,
+            .informative_text = detail,
+            .primary_button = copy.primary,
+            .secondary_button = "Cancel",
+        });
+        return answer == .primary;
+    }
+};
+
+fn respondSkillReply(
+    responder: native_sdk.bridge.AsyncResponder,
+    id: u64,
+    reply: skill_bridge.Reply,
+    success_override: ?[]const u8,
+) !void {
+    switch (reply) {
+        .success => |body| try responder.success(id, success_override orelse body),
+        .failure => |code| try responder.fail(id, .handler_failed, code),
+    }
+}
+
+fn skillFailure(responder: native_sdk.bridge.AsyncResponder, id: u64, err: anyerror) !void {
+    const code = switch (err) {
+        error.InvalidPayload => "invalid_request",
+        error.InvalidAgentResponse => "invalid_agent_response",
+        error.UnknownSkill => "unknown_skill",
+        error.RuntimeUnavailable => "agent_unavailable",
+        else => "agent_unavailable",
+    };
+    try responder.fail(id, .handler_failed, code);
+}
+
 const OAuthWorker = struct {
     const Outcome = union(enum) {
         success: struct {
@@ -740,6 +928,12 @@ const bridge_policies = [_]native_sdk.BridgeCommandPolicy{
     .{ .name = "desktop.ai_credentials_status", .origins = &allowed_origins },
     .{ .name = "desktop.ai_credentials_set", .origins = &allowed_origins },
     .{ .name = "desktop.ai_credentials_delete", .origins = &allowed_origins },
+    .{ .name = "desktop.skills_list", .origins = &allowed_origins },
+    .{ .name = "desktop.skills_refresh_catalog", .origins = &allowed_origins },
+    .{ .name = "desktop.skills_install", .origins = &allowed_origins },
+    .{ .name = "desktop.skills_upgrade", .origins = &allowed_origins },
+    .{ .name = "desktop.skills_set_enabled", .origins = &allowed_origins },
+    .{ .name = "desktop.skills_uninstall", .origins = &allowed_origins },
 };
 const startup_url = "https://keco-studio-main.vercel.app/projects?desktop=1";
 const failure_url = "https://keco-studio-main.vercel.app/?desktop=1&oauth_error=desktop_oauth_failed";

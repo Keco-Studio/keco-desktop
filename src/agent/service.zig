@@ -76,7 +76,16 @@ pub const NativeSkillService = struct {
         defer parsed.deinit();
         const id = try stringField(parsed.value.object, "skillId");
         const operation_id = try self.installer.prepare(kind, id);
-        return self.own(try std.json.Stringify.valueAlloc(self.allocator, .{ .operationId = operation_id }, .{}));
+        const intent = try self.installer.preparedIntent(operation_id);
+        const manifest_hex = std.fmt.bytesToHex(intent.manifest_digest, .lower);
+        var manifest_buffer: [71]u8 = undefined;
+        const manifest_digest = try std.fmt.bufPrint(&manifest_buffer, "sha256:{s}", .{&manifest_hex});
+        return self.own(try std.json.Stringify.valueAlloc(self.allocator, .{
+            .operationId = intent.operation_id,
+            .skillId = intent.skill_id,
+            .targetVersion = intent.target_version,
+            .manifestDigest = manifest_digest,
+        }, .{}));
     }
 
     fn approve(self: *NativeSkillService, body: []const u8) ![]const u8 {

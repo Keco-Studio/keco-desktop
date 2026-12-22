@@ -125,12 +125,14 @@ pub fn build(b: *std.Build) void {
     runner_mod.addImport("relational_migrations", migrations_mod);
 
     const agent_status_mod = localModule(b, target, optimize, "src/agent_status.zig");
+    const skill_bridge_mod = localModule(b, target, optimize, "src/skill_bridge.zig");
     const app_mod = localModule(b, target, optimize, "src/main.zig");
     app_mod.addImport("native_sdk", native_sdk_mod);
     app_mod.addImport("runner", runner_mod);
     app_mod.addImport("build_options", options_mod);
     app_mod.addImport("agent_supervisor", agentSupervisorModule(b, target, optimize));
     app_mod.addImport("agent_status", agent_status_mod);
+    app_mod.addImport("skill_bridge", skill_bridge_mod);
     linkAgentBackendSystemDependencies(app_mod, target);
     if (app_config.sqlite_capability) addSqliteEngine(b, app_mod, native_sdk_path);
     addMacosInfoPlist(b, app_mod, target, app_config, product_version);
@@ -200,6 +202,7 @@ pub fn build(b: *std.Build) void {
         package_app_mod.addImport("build_options", options_mod);
         package_app_mod.addImport("agent_supervisor", agentSupervisorModule(b, target, package_optimize));
         package_app_mod.addImport("agent_status", localModule(b, target, package_optimize, "src/agent_status.zig"));
+        package_app_mod.addImport("skill_bridge", localModule(b, target, package_optimize, "src/skill_bridge.zig"));
         linkAgentBackendSystemDependencies(package_app_mod, target);
         if (app_config.sqlite_capability) addSqliteEngine(b, package_app_mod, native_sdk_path);
         addMacosInfoPlist(b, package_app_mod, target, app_config, product_version);
@@ -402,6 +405,11 @@ pub fn build(b: *std.Build) void {
     agent_status_tests_mod.addImport("agent_status", agent_status_mod);
     const agent_status_tests = b.addTest(.{ .root_module = agent_status_tests_mod });
     test_step.dependOn(&b.addRunArtifact(agent_status_tests).step);
+
+    const skill_bridge_tests_mod = localModule(b, target, optimize, "tests/skill_bridge.test.zig");
+    skill_bridge_tests_mod.addImport("skill_bridge", skill_bridge_mod);
+    const skill_bridge_tests = b.addTest(.{ .root_module = skill_bridge_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_bridge_tests).step);
 
     const agent_supervisor_mod = localModule(b, target, optimize, "src/agent_supervisor.zig");
     agent_supervisor_mod.addImport("agent_client", agent_client_mod);

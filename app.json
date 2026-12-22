@@ -53,6 +53,30 @@
             {
                 "name": "desktop.ai_credentials_delete",
                 "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.skills_list",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.skills_refresh_catalog",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.skills_install",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.skills_upgrade",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.skills_set_enabled",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.skills_uninstall",
+                "origins": ["https://keco-studio-main.vercel.app"]
             }
         ]
     },
