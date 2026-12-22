@@ -1,10 +1,11 @@
 const std = @import("std");
 
-pub const protocol_version: u32 = 2;
+pub const protocol_version: u32 = 3;
 pub const capabilities = [_][]const u8{
     "desktop.begin_google_oauth",
     "desktop.open_external_url",
     "desktop.save_file.v1",
+    "desktop.skills.v1",
 };
 
 pub const RuntimeInfoResponse = struct {
