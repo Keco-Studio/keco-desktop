@@ -780,6 +780,11 @@ fn respondCredentialFailure(
 
 const SkillConfirmationContext = struct {
     const Action = enum { install, upgrade, uninstall };
+    const Copy = struct {
+        title: []const u8,
+        message: []const u8,
+        primary: []const u8,
+    };
 
     app: *App,
     action: Action,
@@ -797,7 +802,7 @@ const SkillConfirmationContext = struct {
             "{s} · {s}",
             .{ intent.skill_id, intent.target_version },
         );
-        const copy = switch (self.action) {
+        const copy: Copy = switch (self.action) {
             .install => .{ .title = "Install Skill?", .message = "Keco Studio verified this official Skill and is ready to install it.", .primary = "Install" },
             .upgrade => .{ .title = "Upgrade Skill?", .message = "Keco Studio verified this official Skill update and is ready to install it.", .primary = "Upgrade" },
             .uninstall => .{ .title = "Uninstall Skill?", .message = "This removes the selected Skill from this device.", .primary = "Uninstall" },
@@ -816,7 +821,7 @@ const SkillConfirmationContext = struct {
 
 fn respondSkillReply(
     responder: native_sdk.bridge.AsyncResponder,
-    id: u64,
+    id: []const u8,
     reply: skill_bridge.Reply,
     success_override: ?[]const u8,
 ) !void {
@@ -826,7 +831,7 @@ fn respondSkillReply(
     }
 }
 
-fn skillFailure(responder: native_sdk.bridge.AsyncResponder, id: u64, err: anyerror) !void {
+fn skillFailure(responder: native_sdk.bridge.AsyncResponder, id: []const u8, err: anyerror) !void {
     const code = switch (err) {
         error.InvalidPayload => "invalid_request",
         error.InvalidAgentResponse => "invalid_agent_response",
