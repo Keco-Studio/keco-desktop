@@ -8,7 +8,7 @@ const FakeService = struct {
     recovered: bool = false,
     calls: usize = 0,
     fail_recovery: bool = false,
-    fail_dispatch: bool = false,
+    dispatch_error: ?anyerror = null,
 
     fn interface(self: *FakeService) host.SkillService {
         return .{ .context = self, .recoverFn = recover, .dispatchFn = dispatch };
@@ -23,7 +23,7 @@ const FakeService = struct {
     fn dispatch(context: *anyopaque, method: host.Method, body: []const u8) anyerror![]const u8 {
         const self: *FakeService = @ptrCast(@alignCast(context));
         if (!self.recovered) return error.DispatchedBeforeRecovery;
-        if (self.fail_dispatch) return error.DiskFull;
+        if (self.dispatch_error) |err| return err;
         self.calls += 1;
         return switch (method) {
             .skills_list => if (std.mem.eql(u8, body, "{}")) "{\"skills\":[]}" else error.InvalidRequest,
@@ -78,7 +78,7 @@ test "host rejects methods outside the closed skills surface" {
 }
 
 test "host maps internal failures to stable sanitized codes" {
-    var service = FakeService{ .fail_dispatch = true };
+    var service = FakeService{ .dispatch_error = error.DiskFull };
     var subject = host.KecoAgent.init(std.testing.allocator, secret, service.interface());
     defer subject.deinit();
     try subject.start();
@@ -93,6 +93,37 @@ test "host maps internal failures to stable sanitized codes" {
         decoded_response.body,
     );
     try protocol.assertSanitized(decoded_response.body);
+}
+
+test "host maps real catalog and package failures to stable public codes" {
+    const cases = [_]struct { err: anyerror, code: []const u8 }{
+        .{ .err = error.HttpStatusRejected, .code = "catalog_unavailable" },
+        .{ .err = error.ResponseTooLarge, .code = "catalog_unavailable" },
+        .{ .err = error.InvalidCatalogSignature, .code = "invalid_signature" },
+        .{ .err = error.InvalidPackageSignature, .code = "invalid_signature" },
+        .{ .err = error.CatalogEquivocation, .code = "catalog_replayed" },
+        .{ .err = error.FileDigestMismatch, .code = "invalid_package" },
+    };
+    for (cases, 0..) |case, index| {
+        var service = FakeService{ .dispatch_error = case.err };
+        var subject = host.KecoAgent.init(std.testing.allocator, secret, service.interface());
+        defer subject.deinit();
+        try subject.start();
+        const request_id: u64 = @intCast(index + 20);
+        const frame = try protocol.encode(std.testing.allocator, secret, request_id, "skills.refresh", "{}");
+        defer std.testing.allocator.free(frame);
+        const response = try subject.handle(frame, 0);
+        defer std.testing.allocator.free(response);
+        var decoded = try protocol.decode(std.testing.allocator, secret, response);
+        defer decoded.deinit();
+        var expected_buffer: [128]u8 = undefined;
+        const expected = try std.fmt.bufPrint(
+            &expected_buffer,
+            "{{\"requestId\":{d},\"ok\":false,\"error\":\"{s}\"}}",
+            .{ request_id, case.code },
+        );
+        try std.testing.expectEqualStrings(expected, decoded.body);
+    }
 }
 
 test "all documented skills methods are closed enum values" {

@@ -1,5 +1,6 @@
 const std = @import("std");
 const types = @import("types");
+const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const Manifest = struct {
     allocator: std.mem.Allocator,
@@ -72,7 +73,70 @@ pub const Manifest = struct {
         _ = std.fmt.hexToBytes(&digest, value.string[7..]) catch return null;
         return digest;
     }
+
+    pub fn runtimeCompatible(self: *const Manifest, current_version: []const u8) !bool {
+        const current = try types.StableVersion.parse(current_version);
+        const minimum = self.parsed.value.object.get("minRuntimeVersion").?.string;
+        return versionAtLeast(current.value, minimum);
+    }
+
+    pub fn requiresMcp(self: *const Manifest, server: types.McpServer) bool {
+        const expected = switch (server) {
+            .keco => "keco",
+        };
+        for (self.parsed.value.object.get("requiredMcp").?.array.items) |item| {
+            if (std.mem.eql(u8, item.string, expected)) return true;
+        }
+        return false;
+    }
+
+    pub fn permissionsDigest(self: *const Manifest) [Sha256.digest_length]u8 {
+        var hasher = Sha256.init(.{});
+        hasher.update("[");
+        var first = true;
+        const CanonicalPermission = struct { value: types.Permission, name: []const u8 };
+        const permissions = [_]CanonicalPermission{
+            .{ .value = .prompt_inject, .name = "prompt:inject" },
+            .{ .value = .mcp_keco_read, .name = "mcp:keco:read" },
+            .{ .value = .mcp_keco_write, .name = "mcp:keco:write" },
+        };
+        for (permissions) |permission| {
+            if (!self.hasPermission(permission.value)) continue;
+            if (!first) hasher.update(",");
+            hasher.update("\"");
+            hasher.update(permission.name);
+            hasher.update("\"");
+            first = false;
+        }
+        hasher.update("]");
+        var digest: [Sha256.digest_length]u8 = undefined;
+        hasher.final(&digest);
+        return digest;
+    }
+
+    fn hasPermission(self: *const Manifest, expected: types.Permission) bool {
+        for (self.parsed.value.object.get("permissions").?.array.items) |item| {
+            const permission = types.Permission.parse(item.string) catch unreachable;
+            if (permission == expected) return true;
+        }
+        return false;
+    }
 };
+
+fn versionAtLeast(current: []const u8, minimum: []const u8) bool {
+    var current_parts = std.mem.splitScalar(u8, current, '.');
+    var minimum_parts = std.mem.splitScalar(u8, minimum, '.');
+    while (current_parts.next()) |current_part| {
+        const minimum_part = minimum_parts.next().?;
+        if (current_part.len != minimum_part.len) return current_part.len > minimum_part.len;
+        switch (std.mem.order(u8, current_part, minimum_part)) {
+            .lt => return false,
+            .gt => return true,
+            .eq => {},
+        }
+    }
+    return true;
+}
 
 fn stringField(object: std.json.ObjectMap, key: []const u8) ![]const u8 {
     const value = object.get(key) orelse return error.InvalidManifest;

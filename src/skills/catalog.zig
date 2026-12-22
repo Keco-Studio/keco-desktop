@@ -64,8 +64,12 @@ pub const CatalogClient = struct {
     previous_state: ?State = null,
 
     pub fn refresh(self: *CatalogClient, allocator: std.mem.Allocator, transport: Transport) !Catalog {
-        const json = try transport.get(OfficialUrl.catalogAsset("registry-v1.json"), types.Limits.registry_bytes);
-        const signature = try transport.get(OfficialUrl.catalogAsset("registry-v1.json.sig"), Ed25519.Signature.encoded_length);
+        const downloaded_json = try transport.get(OfficialUrl.catalogAsset("registry-v1.json"), types.Limits.registry_bytes);
+        const json = try allocator.dupe(u8, downloaded_json);
+        defer allocator.free(json);
+        const downloaded_signature = try transport.get(OfficialUrl.catalogAsset("registry-v1.json.sig"), Ed25519.Signature.encoded_length);
+        const signature = try allocator.dupe(u8, downloaded_signature);
+        defer allocator.free(signature);
         const result = try Catalog.parseVerified(allocator, json, signature, self.public_key, self.previous_state);
         self.previous_state = result.state;
         return result;

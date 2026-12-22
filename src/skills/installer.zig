@@ -20,6 +20,13 @@ pub const Revalidation = struct {
     dependency_available: bool,
 };
 
+pub const PreparedIntent = struct {
+    operation_id: []const u8,
+    skill_id: []const u8,
+    target_version: []const u8,
+    manifest_digest: [32]u8,
+};
+
 pub const Pipeline = struct {
     context: *anyopaque,
     resolveFn: *const fn (*anyopaque, OperationKind, []const u8) anyerror!Candidate,
@@ -149,6 +156,18 @@ pub const Installer = struct {
         active.deinit(self.allocator);
         self.active = null;
         self.releaseMutation();
+    }
+
+    pub fn preparedIntent(self: *Installer, operation_id: []const u8) !PreparedIntent {
+        const active = if (self.active) |*value| value else return error.UnknownOperation;
+        try self.requireOperation(operation_id);
+        if (self.operation_phase != .awaiting_confirmation) return error.InvalidOperationPhase;
+        return .{
+            .operation_id = &self.operation_id,
+            .skill_id = active.skill_id,
+            .target_version = active.candidate.version,
+            .manifest_digest = active.candidate.manifest_digest,
+        };
     }
 
     pub fn cancel(self: *Installer, operation_id: []const u8) !void {

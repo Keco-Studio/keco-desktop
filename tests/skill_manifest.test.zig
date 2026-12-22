@@ -11,6 +11,20 @@ test "manifest accepts one closed official contract" {
     try std.testing.expectEqualStrings("keco-create-map", parsed.id.slice());
 }
 
+test "manifest derives stable runtime dependency and permission metadata" {
+    var parsed = try manifest.Manifest.parse(std.testing.allocator, valid);
+    defer parsed.deinit();
+
+    try std.testing.expect(try parsed.runtimeCompatible("1.0.0"));
+    try std.testing.expect(try parsed.runtimeCompatible("1.0.1"));
+    try std.testing.expect(!try parsed.runtimeCompatible("0.9.9"));
+    try std.testing.expect(parsed.requiresMcp(.keco));
+
+    var expected_permissions_digest: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected_permissions_digest, "4273cbb7857642b7753a09727cd40b6b2c01307afecbc3f4c10989560671fd8a");
+    try std.testing.expectEqual(expected_permissions_digest, parsed.permissionsDigest());
+}
+
 test "manifest rejects unknown and duplicate JSON fields" {
     const unknown = valid[0 .. valid.len - 1] ++ ",\"extra\":true}";
     try std.testing.expectError(error.UnknownManifestField, manifest.Manifest.parse(std.testing.allocator, unknown));
@@ -58,10 +72,8 @@ test "manifest accepts only lowercase SHA-256 digests" {
 
 test "skill markdown requires exact frontmatter name field" {
     try manifest.validateSkillMarkdown("---\nname: keco-create-map\nversion: 1\n---\n", "keco-create-map");
-    try std.testing.expectError(error.SkillNameMismatch,
-        manifest.validateSkillMarkdown("---\nname: another-skill\n---\n", "keco-create-map"));
-    try std.testing.expectError(error.InvalidSkillMarkdown,
-        manifest.validateSkillMarkdown("---\ndisplayname: keco-create-map\n---\n", "keco-create-map"));
+    try std.testing.expectError(error.SkillNameMismatch, manifest.validateSkillMarkdown("---\nname: another-skill\n---\n", "keco-create-map"));
+    try std.testing.expectError(error.InvalidSkillMarkdown, manifest.validateSkillMarkdown("---\ndisplayname: keco-create-map\n---\n", "keco-create-map"));
 }
 
 test "manifest rejects unknown permissions" {

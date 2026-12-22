@@ -58,6 +58,14 @@ pub fn build(b: *std.Build) void {
     const package_target = b.option(PackageTarget, "package-target", "Package target: macos, windows, linux") orelse .macos;
     const native_sdk_path = b.option([]const u8, "native-sdk-path", "Path to the Native SDK framework checkout") orelse default_native_sdk_path;
     const product_version = b.option([]const u8, "product-version", "Product SemVer") orelse "0.0.0";
+    const skill_public_key_hex = b.option(
+        []const u8,
+        "skill-public-key-hex",
+        "Trusted official Skill Ed25519 public key as 64 lowercase hex characters",
+    ) orelse "";
+    if (skill_public_key_hex.len != 0 and !validLowerHexBytes(skill_public_key_hex, 32)) {
+        @panic("-Dskill-public-key-hex must be empty or exactly 64 lowercase hex characters");
+    }
     const parsed_product_version = std.SemanticVersion.parse(product_version) catch {
         @panic("-Dproduct-version must be stable SemVer without a leading v");
     };
@@ -111,6 +119,8 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "web_layer", web_layer);
     options.addOption([]const u8, "supabase_anon_key", b.option([]const u8, "supabase-anon-key", "Public Supabase anon key for desktop PKCE exchange") orelse "");
     options.addOption([]const u8, "product_version", product_version);
+    options.addOption([]const u8, "skill_public_key_hex", skill_public_key_hex);
+    options.addOption([]const u8, "skill_runtime_version", "1.0.0");
     options.addOption([]const u8, "web_commit", b.option([]const u8, "web-commit", "Keco Studio web commit") orelse "development");
     options.addOption([]const u8, "release_id", b.option([]const u8, "release-id", "Unified release correlation ID") orelse "development");
     options.addOption(bool, "agent_test_data_path", false);
@@ -125,12 +135,14 @@ pub fn build(b: *std.Build) void {
     runner_mod.addImport("relational_migrations", migrations_mod);
 
     const agent_status_mod = localModule(b, target, optimize, "src/agent_status.zig");
+    const skill_bridge_mod = localModule(b, target, optimize, "src/skill_bridge.zig");
     const app_mod = localModule(b, target, optimize, "src/main.zig");
     app_mod.addImport("native_sdk", native_sdk_mod);
     app_mod.addImport("runner", runner_mod);
     app_mod.addImport("build_options", options_mod);
     app_mod.addImport("agent_supervisor", agentSupervisorModule(b, target, optimize));
     app_mod.addImport("agent_status", agent_status_mod);
+    app_mod.addImport("skill_bridge", skill_bridge_mod);
     linkAgentBackendSystemDependencies(app_mod, target);
     if (app_config.sqlite_capability) addSqliteEngine(b, app_mod, native_sdk_path);
     addMacosInfoPlist(b, app_mod, target, app_config, product_version);
@@ -200,6 +212,7 @@ pub fn build(b: *std.Build) void {
         package_app_mod.addImport("build_options", options_mod);
         package_app_mod.addImport("agent_supervisor", agentSupervisorModule(b, target, package_optimize));
         package_app_mod.addImport("agent_status", localModule(b, target, package_optimize, "src/agent_status.zig"));
+        package_app_mod.addImport("skill_bridge", localModule(b, target, package_optimize, "src/skill_bridge.zig"));
         linkAgentBackendSystemDependencies(package_app_mod, target);
         if (app_config.sqlite_capability) addSqliteEngine(b, package_app_mod, native_sdk_path);
         addMacosInfoPlist(b, package_app_mod, target, app_config, product_version);
@@ -315,6 +328,11 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(runtime_info_tests).step);
 
     const skill_types_mod = localModule(b, target, optimize, "src/skills/types.zig");
+    const skill_trusted_key_mod = localModule(b, target, optimize, "src/skills/trusted_key.zig");
+    const skill_trusted_key_tests_mod = localModule(b, target, optimize, "tests/skill_trusted_key.test.zig");
+    skill_trusted_key_tests_mod.addImport("trusted_key", skill_trusted_key_mod);
+    const skill_trusted_key_tests = b.addTest(.{ .root_module = skill_trusted_key_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_trusted_key_tests).step);
     const skill_path_mod = localModule(b, target, optimize, "src/skills/portable_path.zig");
     skill_path_mod.addImport("types", skill_types_mod);
     const skill_manifest_mod = localModule(b, target, optimize, "src/skills/manifest.zig");
@@ -351,6 +369,14 @@ pub fn build(b: *std.Build) void {
     const skill_catalog_tests = b.addTest(.{ .root_module = skill_catalog_tests_mod });
     test_step.dependOn(&b.addRunArtifact(skill_catalog_tests).step);
 
+    const skill_http_transport_mod = localModule(b, target, optimize, "src/skills/http_transport.zig");
+    skill_http_transport_mod.addImport("catalog", skill_catalog_mod);
+    const skill_http_transport_tests_mod = localModule(b, target, optimize, "tests/skill_http_transport.test.zig");
+    skill_http_transport_tests_mod.addImport("catalog", skill_catalog_mod);
+    skill_http_transport_tests_mod.addImport("http_transport", skill_http_transport_mod);
+    const skill_http_transport_tests = b.addTest(.{ .root_module = skill_http_transport_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_http_transport_tests).step);
+
     const skill_verifier_mod = localModule(b, target, optimize, "src/skills/verifier.zig");
     skill_verifier_mod.addImport("archive", skill_archive_mod);
     skill_verifier_mod.addImport("catalog", skill_catalog_mod);
@@ -384,6 +410,23 @@ pub fn build(b: *std.Build) void {
     const skill_installer_tests = b.addTest(.{ .root_module = skill_installer_tests_mod });
     test_step.dependOn(&b.addRunArtifact(skill_installer_tests).step);
 
+    const official_skill_pipeline_mod = localModule(b, target, optimize, "src/skills/official_pipeline.zig");
+    official_skill_pipeline_mod.addImport("catalog", skill_catalog_mod);
+    official_skill_pipeline_mod.addImport("installer", skill_installer_mod);
+    official_skill_pipeline_mod.addImport("store", skill_store_mod);
+    official_skill_pipeline_mod.addImport("types", skill_types_mod);
+    official_skill_pipeline_mod.addImport("verifier", skill_verifier_mod);
+    const official_skill_pipeline_tests_mod = localModule(b, target, optimize, "tests/official_skill_pipeline.test.zig");
+    official_skill_pipeline_tests_mod.addImport("catalog", skill_catalog_mod);
+    official_skill_pipeline_tests_mod.addImport("installer", skill_installer_mod);
+    official_skill_pipeline_tests_mod.addImport("official_pipeline", official_skill_pipeline_mod);
+    official_skill_pipeline_tests_mod.addIncludePath(b.path("third_party/miniz"));
+    official_skill_pipeline_tests_mod.addCSourceFile(.{ .file = b.path("third_party/miniz/miniz.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    official_skill_pipeline_tests_mod.addCSourceFile(.{ .file = b.path("src/skills/miniz_bridge.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    official_skill_pipeline_tests_mod.link_libc = true;
+    const official_skill_pipeline_tests = b.addTest(.{ .root_module = official_skill_pipeline_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(official_skill_pipeline_tests).step);
+
     const agent_protocol_mod = localModule(b, target, optimize, "src/agent/protocol.zig");
     const agent_protocol_tests_mod = localModule(b, target, optimize, "tests/agent_protocol.test.zig");
     agent_protocol_tests_mod.addImport("protocol", agent_protocol_mod);
@@ -402,6 +445,11 @@ pub fn build(b: *std.Build) void {
     agent_status_tests_mod.addImport("agent_status", agent_status_mod);
     const agent_status_tests = b.addTest(.{ .root_module = agent_status_tests_mod });
     test_step.dependOn(&b.addRunArtifact(agent_status_tests).step);
+
+    const skill_bridge_tests_mod = localModule(b, target, optimize, "tests/skill_bridge.test.zig");
+    skill_bridge_tests_mod.addImport("skill_bridge", skill_bridge_mod);
+    const skill_bridge_tests = b.addTest(.{ .root_module = skill_bridge_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(skill_bridge_tests).step);
 
     const agent_supervisor_mod = localModule(b, target, optimize, "src/agent_supervisor.zig");
     agent_supervisor_mod.addImport("agent_client", agent_client_mod);
@@ -483,6 +531,8 @@ pub fn build(b: *std.Build) void {
 
     const process_test_options = b.addOptions();
     process_test_options.addOption([]const u8, "product_version", "0.0.0-test");
+    process_test_options.addOption([]const u8, "skill_public_key_hex", "");
+    process_test_options.addOption([]const u8, "skill_runtime_version", "1.0.0");
     process_test_options.addOption(bool, "agent_test_data_path", true);
     const process_test_agent = addAgentExecutable(
         b,
@@ -568,11 +618,37 @@ fn addAgentExecutable(
     client_mod.addImport("protocol", protocol_mod);
     ipc_mod.addImport("agent_client", client_mod);
     const types_mod = localModule(b, target, optimize, "src/skills/types.zig");
+    const trusted_key_mod = localModule(b, target, optimize, "src/skills/trusted_key.zig");
+    const path_mod = localModule(b, target, optimize, "src/skills/portable_path.zig");
+    path_mod.addImport("types", types_mod);
+    const manifest_mod = localModule(b, target, optimize, "src/skills/manifest.zig");
+    manifest_mod.addImport("types", types_mod);
+    manifest_mod.addImport("portable_path", path_mod);
+    const archive_mod = localModule(b, target, optimize, "src/skills/archive.zig");
+    archive_mod.addImport("types", types_mod);
+    archive_mod.addImport("portable_path", path_mod);
+    archive_mod.addIncludePath(b.path("third_party/miniz"));
+    archive_mod.link_libc = true;
+    const catalog_mod = localModule(b, target, optimize, "src/skills/catalog.zig");
+    catalog_mod.addImport("types", types_mod);
+    const http_transport_mod = localModule(b, target, optimize, "src/skills/http_transport.zig");
+    http_transport_mod.addImport("catalog", catalog_mod);
+    const verifier_mod = localModule(b, target, optimize, "src/skills/verifier.zig");
+    verifier_mod.addImport("archive", archive_mod);
+    verifier_mod.addImport("catalog", catalog_mod);
+    verifier_mod.addImport("manifest", manifest_mod);
+    verifier_mod.addImport("types", types_mod);
     const store_mod = localModule(b, target, optimize, "src/skills/store.zig");
     store_mod.addImport("types", types_mod);
     const installer_mod = localModule(b, target, optimize, "src/skills/installer.zig");
     installer_mod.addImport("store", store_mod);
     installer_mod.addImport("types", types_mod);
+    const official_pipeline_mod = localModule(b, target, optimize, "src/skills/official_pipeline.zig");
+    official_pipeline_mod.addImport("catalog", catalog_mod);
+    official_pipeline_mod.addImport("installer", installer_mod);
+    official_pipeline_mod.addImport("store", store_mod);
+    official_pipeline_mod.addImport("types", types_mod);
+    official_pipeline_mod.addImport("verifier", verifier_mod);
     const service_mod = localModule(b, target, optimize, "src/agent/service.zig");
     service_mod.addImport("host", host_mod);
     service_mod.addImport("installer", installer_mod);
@@ -581,11 +657,18 @@ fn addAgentExecutable(
     main_mod.addImport("build_options", options_mod);
     main_mod.addImport("data_path", data_path_mod);
     main_mod.addImport("host", host_mod);
+    main_mod.addImport("http_transport", http_transport_mod);
     main_mod.addImport("ipc", ipc_mod);
     main_mod.addImport("installer", installer_mod);
+    main_mod.addImport("official_pipeline", official_pipeline_mod);
     main_mod.addImport("protocol", protocol_mod);
     main_mod.addImport("service", service_mod);
     main_mod.addImport("store", store_mod);
+    main_mod.addImport("trusted_key", trusted_key_mod);
+    main_mod.addIncludePath(b.path("third_party/miniz"));
+    main_mod.addCSourceFile(.{ .file = b.path("third_party/miniz/miniz.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    main_mod.addCSourceFile(.{ .file = b.path("src/skills/miniz_bridge.c"), .flags = &.{ "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME" } });
+    main_mod.link_libc = true;
     const agent_exe = b.addExecutable(.{
         .name = agent_exe_name,
         .root_module = main_mod,
@@ -659,6 +742,14 @@ fn optimizeMode(b: *std.Build, requested: ?std.builtin.OptimizeMode, default_mod
         .safe => .ReleaseSafe,
         .small => .ReleaseSmall,
     };
+}
+
+fn validLowerHexBytes(value: []const u8, byte_count: usize) bool {
+    if (value.len != byte_count * 2) return false;
+    for (value) |byte| {
+        if (!(std.ascii.isDigit(byte) or byte >= 'a' and byte <= 'f')) return false;
+    }
+    return true;
 }
 
 fn nativeSdkTarget(b: *std.Build) std.Build.ResolvedTarget {

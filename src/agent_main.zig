@@ -3,11 +3,14 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const data_path_module = @import("data_path");
 const host = @import("host");
+const http_transport_module = @import("http_transport");
 const ipc = @import("ipc");
 const installer_module = @import("installer");
+const official_pipeline_module = @import("official_pipeline");
 const protocol = @import("protocol");
 const service_module = @import("service");
 const store_module = @import("store");
+const trusted_key = @import("trusted_key");
 
 const runtime_version_stamp = "runtime-version=" ++ build_options.product_version ++ "\x00";
 const profile = "default";
@@ -64,11 +67,41 @@ pub fn main(init: std.process.Init) !void {
 
     var durable = try store_module.Store.open(init.gpa, init.io, skills_dir);
     defer durable.deinit();
-    var pipeline = UnavailablePipeline{};
-    var installer = installer_module.Installer.init(init.gpa, init.io, &durable, pipeline.interface());
+
+    const configured_public_key = try trusted_key.parseHex(build_options.skill_public_key_hex);
+    var http_exchange = http_transport_module.StdHttpExchange.init(init.gpa, init.io);
+    defer http_exchange.deinit();
+    var official_transport = http_transport_module.HttpTransport.init(
+        init.gpa,
+        http_exchange.interface(),
+    );
+    defer official_transport.deinit();
+    var official_pipeline: ?official_pipeline_module.OfficialPipeline = if (configured_public_key) |public_key|
+        official_pipeline_module.OfficialPipeline.init(
+            init.gpa,
+            init.io,
+            skills_dir,
+            official_transport.interface(),
+            public_key,
+            build_options.skill_runtime_version,
+            false,
+        )
+    else
+        null;
+    defer if (official_pipeline) |*pipeline| pipeline.deinit();
+    var unavailable_pipeline = UnavailablePipeline{};
+    const pipeline = if (official_pipeline) |*value|
+        value.interface()
+    else
+        unavailable_pipeline.interface();
+    var installer = installer_module.Installer.init(init.gpa, init.io, &durable, pipeline);
     defer installer.deinit();
     var native_service = service_module.NativeSkillService.init(init.gpa, &durable, &installer);
     defer native_service.deinit();
+    if (official_pipeline) |*value| native_service.setCatalogRefresher(.{
+        .context = value,
+        .refreshFn = refreshOfficialCatalog,
+    });
     var agent = host.KecoAgent.init(init.gpa, secret, native_service.interface());
     defer agent.deinit();
     try agent.start();
@@ -78,6 +111,11 @@ pub fn main(init: std.process.Init) !void {
     } else {
         try runUnix(init, data_path, &agent);
     }
+}
+
+fn refreshOfficialCatalog(context: *anyopaque) anyerror!void {
+    const pipeline: *official_pipeline_module.OfficialPipeline = @ptrCast(@alignCast(context));
+    try pipeline.refresh();
 }
 
 fn validateProcessContract(init: std.process.Init) !void {

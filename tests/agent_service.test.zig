@@ -5,6 +5,8 @@ const service = @import("service");
 const store = @import("store");
 
 const FakePipeline = struct {
+    available: bool = false,
+
     fn interface(self: *FakePipeline) installer.Pipeline {
         return .{
             .context = self,
@@ -14,8 +16,16 @@ const FakePipeline = struct {
         };
     }
 
-    fn resolve(_: *anyopaque, _: store.OperationKind, _: []const u8) anyerror!installer.Candidate {
-        return error.CatalogUnavailable;
+    fn resolve(context: *anyopaque, _: store.OperationKind, _: []const u8) anyerror!installer.Candidate {
+        const self: *FakePipeline = @ptrCast(@alignCast(context));
+        if (!self.available) return error.CatalogUnavailable;
+        return .{
+            .version = "1.1.0",
+            .manifest_digest = [_]u8{0x33} ** 32,
+            .permissions_digest = [_]u8{0x44} ** 32,
+            .runtime_compatible = true,
+            .dependency_available = true,
+        };
     }
 
     fn runPhase(_: *anyopaque, _: store.OperationPhase, _: []const u8, _: []const u8, _: installer.Candidate) anyerror!void {}
@@ -29,6 +39,77 @@ const FakePipeline = struct {
         };
     }
 };
+
+const FakeRefresher = struct {
+    refresh_count: usize = 0,
+
+    fn interface(self: *FakeRefresher) service.CatalogRefresher {
+        return .{ .context = self, .refreshFn = refresh };
+    }
+
+    fn refresh(context: *anyopaque) anyerror!void {
+        const self: *FakeRefresher = @ptrCast(@alignCast(context));
+        self.refresh_count += 1;
+    }
+};
+
+test "native service delegates a strict empty catalog refresh request" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var durable = try store.Store.open(std.testing.allocator, std.testing.io, tmp.dir);
+    defer durable.deinit();
+    var pipeline = FakePipeline{};
+    var engine = installer.Installer.init(std.testing.allocator, std.testing.io, &durable, pipeline.interface());
+    defer engine.deinit();
+    var subject = service.NativeSkillService.init(std.testing.allocator, &durable, &engine);
+    defer subject.deinit();
+    var refresher = FakeRefresher{};
+    subject.setCatalogRefresher(refresher.interface());
+    const api = subject.interface();
+
+    try std.testing.expectEqualStrings(
+        "{}",
+        try api.dispatchFn(api.context, .skills_refresh, "{}"),
+    );
+    try std.testing.expectEqual(@as(usize, 1), refresher.refresh_count);
+    try std.testing.expectError(
+        error.InvalidRequest,
+        api.dispatchFn(api.context, .skills_refresh, "{\"url\":\"https://evil.example\"}"),
+    );
+}
+
+test "prepare returns only verified confirmation intent fields" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var durable = try store.Store.open(std.testing.allocator, std.testing.io, tmp.dir);
+    defer durable.deinit();
+    var pipeline = FakePipeline{ .available = true };
+    var engine = installer.Installer.init(std.testing.allocator, std.testing.io, &durable, pipeline.interface());
+    defer engine.deinit();
+    var subject = service.NativeSkillService.init(std.testing.allocator, &durable, &engine);
+    defer subject.deinit();
+    const api = subject.interface();
+
+    const response = try api.dispatchFn(
+        api.context,
+        .skills_prepare_install,
+        "{\"skillId\":\"keco-create-map\"}",
+    );
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, response, .{});
+    defer parsed.deinit();
+    const object = parsed.value.object;
+    try std.testing.expectEqual(@as(usize, 4), object.count());
+    try std.testing.expectEqualStrings("keco-create-map", object.get("skillId").?.string);
+    try std.testing.expectEqualStrings("1.1.0", object.get("targetVersion").?.string);
+    try std.testing.expectEqualStrings(
+        "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        object.get("manifestDigest").?.string,
+    );
+    const operation_id = object.get("operationId").?.string;
+    try std.testing.expectEqual(@as(usize, 32), operation_id.len);
+    try std.testing.expect(std.mem.indexOf(u8, response, "path") == null);
+    try std.testing.expect(std.mem.indexOf(u8, response, "permission") == null);
+}
 
 fn record() store.RecordInput {
     return .{
