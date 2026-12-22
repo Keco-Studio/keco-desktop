@@ -317,6 +317,12 @@ pub fn build(b: *std.Build) void {
     const mcp_credentials_tests = b.addTest(.{ .root_module = mcp_credentials_tests_mod });
     test_step.dependOn(&b.addRunArtifact(mcp_credentials_tests).step);
 
+    const mcp_client_mod = localModule(b, target, optimize, "src/mcp/client.zig");
+    const mcp_client_tests_mod = localModule(b, target, optimize, "tests/mcp_client.test.zig");
+    mcp_client_tests_mod.addImport("mcp_client", mcp_client_mod);
+    const mcp_client_tests = b.addTest(.{ .root_module = mcp_client_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(mcp_client_tests).step);
+
     const url_policy_mod = localModule(b, target, optimize, "src/url_policy.zig");
     const url_policy_tests_mod = localModule(b, target, optimize, "tests/url_policy.test.zig");
     url_policy_tests_mod.addImport("url_policy", url_policy_mod);
