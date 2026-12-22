@@ -303,6 +303,20 @@ pub fn build(b: *std.Build) void {
     const oauth_tests = b.addTest(.{ .root_module = oauth_tests_mod });
     test_step.dependOn(&b.addRunArtifact(oauth_tests).step);
 
+    const mcp_oauth_mod = localModule(b, target, optimize, "src/mcp/oauth.zig");
+    mcp_oauth_mod.addImport("oauth", oauth_mod);
+    const mcp_oauth_tests_mod = localModule(b, target, optimize, "tests/mcp_oauth.test.zig");
+    mcp_oauth_tests_mod.addImport("mcp_oauth", mcp_oauth_mod);
+    mcp_oauth_tests_mod.addImport("oauth", oauth_mod);
+    const mcp_oauth_tests = b.addTest(.{ .root_module = mcp_oauth_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(mcp_oauth_tests).step);
+
+    const mcp_credentials_mod = localModule(b, target, optimize, "src/mcp/credentials.zig");
+    const mcp_credentials_tests_mod = localModule(b, target, optimize, "tests/mcp_credentials.test.zig");
+    mcp_credentials_tests_mod.addImport("mcp_credentials", mcp_credentials_mod);
+    const mcp_credentials_tests = b.addTest(.{ .root_module = mcp_credentials_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(mcp_credentials_tests).step);
+
     const url_policy_mod = localModule(b, target, optimize, "src/url_policy.zig");
     const url_policy_tests_mod = localModule(b, target, optimize, "tests/url_policy.test.zig");
     url_policy_tests_mod.addImport("url_policy", url_policy_mod);
