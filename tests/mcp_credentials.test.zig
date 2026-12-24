@@ -54,3 +54,22 @@ test "refresh threshold is one minute before access token expiry" {
     try std.testing.expect(record.needsRefresh(940));
     try std.testing.expect(record.needsRefresh(1001));
 }
+
+test "write diagnostics expose only credential field lengths" {
+    const record = subject.Record{
+        .client_id = "client-secret-value",
+        .access_token = "access-secret-value",
+        .refresh_token = "refresh-secret-value",
+        .expires_at_unix = 1797956016,
+    };
+    var output: [160]u8 = undefined;
+    const diagnostic = try subject.formatWriteDiagnostic(record, 137, &output);
+
+    try std.testing.expectEqualStrings(
+        "mcp_credential_set.encoded_137.client_19.access_19.refresh_20",
+        diagnostic,
+    );
+    try std.testing.expect(std.mem.indexOf(u8, diagnostic, "secret") == null);
+    try std.testing.expect(std.mem.indexOf(u8, diagnostic, record.access_token) == null);
+    try std.testing.expect(std.mem.indexOf(u8, diagnostic, record.refresh_token) == null);
+}

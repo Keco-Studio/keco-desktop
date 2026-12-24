@@ -344,6 +344,14 @@ test('desktop dependencies and popup patch are pinned to Native SDK 0.10.1', () 
   assert.match(patch, /put_Handled\(TRUE\)/);
 });
 
+test('Windows credentials honor the Native SDK 2560-byte cross-platform contract', () => {
+  const source = read('node_modules/@native-sdk/cli/src/platform/windows/webview2_host.cpp');
+
+  assert.match(source, /constexpr size_t kNativeSdkCredentialBlobMaxBytes = 5 \* 512;/);
+  assert.match(source, /if \(secret_len > kNativeSdkCredentialBlobMaxBytes\) return -4;/);
+  assert.doesNotMatch(source, /secret_len > CRED_MAX_CREDENTIAL_BLOB_SIZE/);
+});
+
 test('desktop build package fingerprint matches the Native SDK template for keco_studio', () => {
   assert.match(read('build.zig.zon'), /\.fingerprint = 0x6ded5f995a707070,/);
 });

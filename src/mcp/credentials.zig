@@ -16,6 +16,19 @@ pub const Record = struct {
     }
 };
 
+pub fn formatWriteDiagnostic(record: Record, encoded_len: usize, output: []u8) ![]const u8 {
+    return std.fmt.bufPrint(
+        output,
+        "mcp_credential_set.encoded_{d}.client_{d}.access_{d}.refresh_{d}",
+        .{
+            encoded_len,
+            record.client_id.len,
+            record.access_token.len,
+            record.refresh_token.len,
+        },
+    );
+}
+
 const Wire = struct {
     schemaVersion: u8,
     clientId: []const u8,
