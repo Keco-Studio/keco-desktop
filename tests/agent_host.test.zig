@@ -142,6 +142,14 @@ test "all documented skills methods are closed enum values" {
     try std.testing.expect(host.Method.parse("skills.read_file") == null);
 }
 
+test "host exposes only the three closed MCP methods" {
+    try std.testing.expectEqual(host.Method.mcp_probe, host.Method.parse("mcp.probe").?);
+    try std.testing.expectEqual(host.Method.mcp_status, host.Method.parse("mcp.status").?);
+    try std.testing.expectEqual(host.Method.mcp_disconnect, host.Method.parse("mcp.disconnect").?);
+    try std.testing.expect(host.Method.parse("mcp.tools_call") == null);
+    try std.testing.expect(host.Method.parse("mcp.connect_remote") == null);
+}
+
 test "host rejects an expired native approval before installer dispatch" {
     var service = FakeService{};
     var subject = host.KecoAgent.init(std.testing.allocator, secret, service.interface());

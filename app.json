@@ -55,6 +55,18 @@
                 "origins": ["https://keco-studio-main.vercel.app"]
             },
             {
+                "name": "desktop.mcp_status",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.mcp_connect",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
+                "name": "desktop.mcp_disconnect",
+                "origins": ["https://keco-studio-main.vercel.app"]
+            },
+            {
                 "name": "desktop.skills_list",
                 "origins": ["https://keco-studio-main.vercel.app"]
             },
@@ -85,7 +97,10 @@
             "allowed_origins": ["https://keco-studio-main.vercel.app"],
             "external_links": {
                 "action": "open_system_browser",
-                "allowed_urls": ["https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/authorize*"]
+                "allowed_urls": [
+                    "https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/authorize*",
+                    "https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/oauth/authorize*"
+                ]
             }
         }
     },
