@@ -82,6 +82,19 @@ pub fn probe(
     return canonicalPublicStatus(allocator, reply);
 }
 
+pub fn ensureConnected(source: []const u8) !void {
+    const public = try canonicalPublicStatus(std.heap.page_allocator, source);
+    defer std.heap.page_allocator.free(public);
+    if (std.mem.startsWith(u8, public, "{\"status\":\"connected\",")) return;
+    if (std.mem.eql(u8, public, "{\"status\":\"error\",\"reason\":\"login_required\"}"))
+        return error.AuthorizationDenied;
+    if (std.mem.eql(u8, public, "{\"status\":\"error\",\"reason\":\"network_unavailable\"}"))
+        return error.NetworkUnreachable;
+    if (std.mem.eql(u8, public, "{\"status\":\"error\",\"reason\":\"service_unavailable\"}"))
+        return error.HttpRequestFailed;
+    return error.InvalidMcpResponse;
+}
+
 pub fn status(allocator: std.mem.Allocator, agent: AgentCaller) ![]u8 {
     const reply = try agent.call(allocator, "mcp.status", "{}");
     defer allocator.free(reply);

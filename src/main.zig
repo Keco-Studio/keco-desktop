@@ -655,9 +655,23 @@ const App = struct {
             now_unix,
             &token_storage,
         );
-        try mcp_bridge.save(native_store.interface(), refreshed);
+        try self.saveMcpRecord(runtime, refreshed);
         const public = try mcp_bridge.probe(self.allocator, self.mcpAgent(), refreshed);
         return public;
+    }
+
+    fn saveMcpRecord(self: *App, runtime: *native_sdk.Runtime, record: mcp_credentials.Record) !void {
+        var encoded_buffer: [mcp_credentials.max_record_bytes]u8 = undefined;
+        defer std.crypto.secureZero(u8, &encoded_buffer);
+        const encoded_len = (try mcp_credentials.encode(record, &encoded_buffer)).len;
+        var diagnostic_buffer: [160]u8 = undefined;
+        const diagnostic = try mcp_credentials.formatWriteDiagnostic(record, encoded_len, &diagnostic_buffer);
+        var native_store = NativeMcpCredentialStore{
+            .runtime = runtime,
+            .main_thread = self.mcp_main_thread,
+            .write_failure_event = diagnostic,
+        };
+        try mcp_bridge.save(native_store.interface(), record);
     }
 
     fn mcpAgent(self: *App) mcp_bridge.AgentCaller {
@@ -921,15 +935,10 @@ const App = struct {
             .refresh_token = pending.refreshToken(),
             .expires_at_unix = pending.expires_at_unix,
         };
-        var native_store = NativeMcpCredentialStore{
-            .runtime = runtime,
-            .main_thread = self.mcp_main_thread,
-        };
-        try mcp_bridge.save(native_store.interface(), record);
+        try self.saveMcpRecord(runtime, record);
         const public = try mcp_bridge.probe(self.allocator, self.mcpAgent(), record);
         defer self.allocator.free(public);
-        if (!std.mem.startsWith(u8, public, "{\"status\":\"connected\","))
-            return error.AgentRejected;
+        try mcp_bridge.ensureConnected(public);
     }
 
     fn cancelMcpOAuthWorker(self: *App) void {
@@ -1014,6 +1023,7 @@ const NativeCredentialStore = struct {
 const NativeMcpCredentialStore = struct {
     runtime: *native_sdk.Runtime,
     main_thread: mcp_oauth.MainThreadGate,
+    write_failure_event: []const u8 = "mcp_credential_set",
 
     fn interface(self: *NativeMcpCredentialStore) mcp_bridge.CredentialStore {
         return .{
@@ -1045,10 +1055,13 @@ const NativeMcpCredentialStore = struct {
             .service = mcp_credentials.service,
             .account = mcp_credentials.account,
             .secret = value,
-        }) catch |err| return switch (err) {
-            error.CredentialStoreLocked => error.CredentialLocked,
-            error.AccessDenied => error.CredentialDenied,
-            else => error.CredentialUnavailable,
+        }) catch |err| {
+            self.runtime.recordDispatchError(self.write_failure_event, err);
+            return switch (err) {
+                error.CredentialStoreLocked => error.CredentialLocked,
+                error.AccessDenied => error.CredentialDenied,
+                else => error.CredentialUnavailable,
+            };
         };
     }
 

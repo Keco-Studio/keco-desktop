@@ -142,7 +142,7 @@ pub fn authorizationUrl(
     try appendPercentEncoded(&writer, challenge);
     try writer.writeAll("&code_challenge_method=S256&state=");
     try appendPercentEncoded(&writer, transaction.stateValue());
-    try writer.writeAll("&scope=openid%20profile%20email%20offline_access&resource=");
+    try writer.writeAll("&resource=");
     try appendPercentEncoded(&writer, resource_url);
     return writer.buffered();
 }
@@ -164,7 +164,6 @@ pub fn tokenExchangePayload(
         .{ "code", code },
         .{ "code_verifier", verifier },
         .{ "redirect_uri", redirect_uri },
-        .{ "resource", resource_url },
     }, output);
 }
 
@@ -179,7 +178,6 @@ pub fn refreshPayload(
         .{ "grant_type", "refresh_token" },
         .{ "client_id", client_id },
         .{ "refresh_token", refresh_token },
-        .{ "resource", resource_url },
     }, output);
 }
 

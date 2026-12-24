@@ -327,6 +327,12 @@ test('desktop OAuth preserves a worker failure category for runtime diagnostics'
   assert.match(source, /runtime\.recordDispatchError\("oauth", err\);/);
 });
 
+test('MCP OAuth maps a safe Agent error status instead of discarding it', () => {
+  const source = read('src/main.zig');
+
+  assert.match(source, /try mcp_bridge\.ensureConnected\(public\);/);
+});
+
 test('loopback callback describes pending completion instead of claiming sign-in success', () => {
   const source = read('src/oauth.zig');
 
@@ -342,6 +348,14 @@ test('desktop dependencies and popup patch are pinned to Native SDK 0.10.1', () 
   assert.match(patch, /add_NewWindowRequested/);
   assert.match(patch, /ICoreWebView2NewWindowRequestedEventArgs/);
   assert.match(patch, /put_Handled\(TRUE\)/);
+});
+
+test('Windows credentials honor the Native SDK 2560-byte cross-platform contract', () => {
+  const source = read('node_modules/@native-sdk/cli/src/platform/windows/webview2_host.cpp');
+
+  assert.match(source, /constexpr size_t kNativeSdkCredentialBlobMaxBytes = 5 \* 512;/);
+  assert.match(source, /if \(secret_len > kNativeSdkCredentialBlobMaxBytes\) return -4;/);
+  assert.doesNotMatch(source, /secret_len > CRED_MAX_CREDENTIAL_BLOB_SIZE/);
 });
 
 test('desktop build package fingerprint matches the Native SDK template for keco_studio', () => {

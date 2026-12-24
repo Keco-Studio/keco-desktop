@@ -125,6 +125,25 @@ test "MCP status rejects extra fields from the Agent" {
     try std.testing.expectError(error.InvalidAgentResponse, subject.status(std.testing.allocator, agent));
 }
 
+test "MCP connected check maps safe Agent error statuses" {
+    try std.testing.expectError(
+        error.AuthorizationDenied,
+        subject.ensureConnected("{\"status\":\"error\",\"reason\":\"login_required\"}"),
+    );
+    try std.testing.expectError(
+        error.NetworkUnreachable,
+        subject.ensureConnected("{\"status\":\"error\",\"reason\":\"network_unavailable\"}"),
+    );
+    try std.testing.expectError(
+        error.HttpRequestFailed,
+        subject.ensureConnected("{\"status\":\"error\",\"reason\":\"service_unavailable\"}"),
+    );
+    try std.testing.expectError(
+        error.InvalidMcpResponse,
+        subject.ensureConnected("{\"status\":\"error\",\"reason\":\"invalid_server_response\"}"),
+    );
+}
+
 test "disconnect deletes credentials only after confirmation and clears Agent state" {
     var store = FakeStore{};
     try subject.save(store.interface(), record());
