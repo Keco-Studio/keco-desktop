@@ -938,8 +938,7 @@ const App = struct {
         try self.saveMcpRecord(runtime, record);
         const public = try mcp_bridge.probe(self.allocator, self.mcpAgent(), record);
         defer self.allocator.free(public);
-        if (!std.mem.startsWith(u8, public, "{\"status\":\"connected\","))
-            return error.AgentRejected;
+        try mcp_bridge.ensureConnected(public);
     }
 
     fn cancelMcpOAuthWorker(self: *App) void {

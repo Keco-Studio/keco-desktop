@@ -327,6 +327,12 @@ test('desktop OAuth preserves a worker failure category for runtime diagnostics'
   assert.match(source, /runtime\.recordDispatchError\("oauth", err\);/);
 });
 
+test('MCP OAuth maps a safe Agent error status instead of discarding it', () => {
+  const source = read('src/main.zig');
+
+  assert.match(source, /try mcp_bridge\.ensureConnected\(public\);/);
+});
+
 test('loopback callback describes pending completion instead of claiming sign-in success', () => {
   const source = read('src/oauth.zig');
 

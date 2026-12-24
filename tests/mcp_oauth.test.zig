@@ -44,6 +44,27 @@ test "registration and authorization bind the loopback redirect resource and PKC
     try std.testing.expect(std.mem.indexOf(u8, authorization, "resource=https%3A%2F%2Flulrcirmwwvvnupmwqcq.supabase.co%2Ffunctions%2Fv1%2Fmcp") != null);
 }
 
+test "authorization requests match the production Keco OAuth contract" {
+    var transaction = oauth.Transaction.forTest("state-value", "verifier-value");
+    transaction.callback_port = 43123;
+
+    var authorization_buffer: [2048]u8 = undefined;
+    const authorization = try subject.authorizationUrl(&transaction, "client-one", &authorization_buffer);
+    try std.testing.expect(std.mem.indexOf(u8, authorization, "scope=") == null);
+
+    var redirect_buffer: [128]u8 = undefined;
+    const redirect_uri = try transaction.callbackUrl(&redirect_buffer);
+    var exchange_buffer: [1024]u8 = undefined;
+    const exchange = try subject.tokenExchangePayload(
+        "client-one",
+        "authorization-code",
+        "verifier-value",
+        redirect_uri,
+        &exchange_buffer,
+    );
+    try std.testing.expect(std.mem.indexOf(u8, exchange, "resource=") == null);
+}
+
 test "MCP callback requires the exact OAuth state" {
     var transaction = oauth.Transaction.forTest("state-value", "verifier-value");
     try std.testing.expectError(
