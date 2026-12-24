@@ -6,6 +6,7 @@ pub const capabilities = [_][]const u8{
     "desktop.open_external_url",
     "desktop.save_file.v1",
     "desktop.skills.v1",
+    "desktop.mcp.v1",
 };
 
 pub const RuntimeInfoResponse = struct {

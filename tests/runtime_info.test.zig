@@ -7,7 +7,7 @@ test "runtime information serializes the trusted compatibility contract" {
     const json = try runtime_info.serialize(response, &output);
 
     try std.testing.expectEqualStrings(
-        "{\"productVersion\":\"0.5.1\",\"protocolVersion\":3,\"platform\":\"windows\",\"arch\":\"x64\",\"capabilities\":[\"desktop.begin_google_oauth\",\"desktop.open_external_url\",\"desktop.save_file.v1\",\"desktop.skills.v1\"]}",
+        "{\"productVersion\":\"0.5.1\",\"protocolVersion\":3,\"platform\":\"windows\",\"arch\":\"x64\",\"capabilities\":[\"desktop.begin_google_oauth\",\"desktop.open_external_url\",\"desktop.save_file.v1\",\"desktop.skills.v1\",\"desktop.mcp.v1\"]}",
         json,
     );
     try std.testing.expect(std.mem.indexOf(u8, json, "webCommit") == null);

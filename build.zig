@@ -136,6 +136,12 @@ pub fn build(b: *std.Build) void {
 
     const agent_status_mod = localModule(b, target, optimize, "src/agent_status.zig");
     const skill_bridge_mod = localModule(b, target, optimize, "src/skill_bridge.zig");
+    const app_oauth_mod = localModule(b, target, optimize, "src/oauth.zig");
+    const app_mcp_oauth_mod = localModule(b, target, optimize, "src/mcp/oauth.zig");
+    app_mcp_oauth_mod.addImport("oauth", app_oauth_mod);
+    const app_mcp_credentials_mod = localModule(b, target, optimize, "src/mcp/credentials.zig");
+    const app_mcp_bridge_mod = localModule(b, target, optimize, "src/mcp_bridge.zig");
+    app_mcp_bridge_mod.addImport("mcp_credentials", app_mcp_credentials_mod);
     const app_mod = localModule(b, target, optimize, "src/main.zig");
     app_mod.addImport("native_sdk", native_sdk_mod);
     app_mod.addImport("runner", runner_mod);
@@ -143,6 +149,10 @@ pub fn build(b: *std.Build) void {
     app_mod.addImport("agent_supervisor", agentSupervisorModule(b, target, optimize));
     app_mod.addImport("agent_status", agent_status_mod);
     app_mod.addImport("skill_bridge", skill_bridge_mod);
+    app_mod.addImport("oauth", app_oauth_mod);
+    app_mod.addImport("mcp_bridge", app_mcp_bridge_mod);
+    app_mod.addImport("mcp_credentials", app_mcp_credentials_mod);
+    app_mod.addImport("mcp_oauth", app_mcp_oauth_mod);
     linkAgentBackendSystemDependencies(app_mod, target);
     if (app_config.sqlite_capability) addSqliteEngine(b, app_mod, native_sdk_path);
     addMacosInfoPlist(b, app_mod, target, app_config, product_version);
@@ -316,6 +326,14 @@ pub fn build(b: *std.Build) void {
     mcp_credentials_tests_mod.addImport("mcp_credentials", mcp_credentials_mod);
     const mcp_credentials_tests = b.addTest(.{ .root_module = mcp_credentials_tests_mod });
     test_step.dependOn(&b.addRunArtifact(mcp_credentials_tests).step);
+
+    const mcp_bridge_mod = localModule(b, target, optimize, "src/mcp_bridge.zig");
+    mcp_bridge_mod.addImport("mcp_credentials", mcp_credentials_mod);
+    const mcp_bridge_tests_mod = localModule(b, target, optimize, "tests/mcp_bridge.test.zig");
+    mcp_bridge_tests_mod.addImport("mcp_bridge", mcp_bridge_mod);
+    mcp_bridge_tests_mod.addImport("mcp_credentials", mcp_credentials_mod);
+    const mcp_bridge_tests = b.addTest(.{ .root_module = mcp_bridge_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(mcp_bridge_tests).step);
 
     const mcp_client_mod = localModule(b, target, optimize, "src/mcp/client.zig");
     const mcp_client_tests_mod = localModule(b, target, optimize, "tests/mcp_client.test.zig");

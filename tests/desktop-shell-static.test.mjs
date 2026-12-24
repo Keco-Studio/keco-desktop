@@ -18,6 +18,7 @@ test('desktop runtime protocol declares only implemented origin-scoped capabilit
       'desktop.open_external_url',
       'desktop.save_file.v1',
       'desktop.skills.v1',
+      'desktop.mcp.v1',
     ],
   });
   assert.deepEqual(
@@ -45,6 +46,11 @@ test('desktop runtime protocol declares only implemented origin-scoped capabilit
       'desktop.skills_upgrade',
       'desktop.skills_set_enabled',
       'desktop.skills_uninstall',
+    ],
+    'desktop.mcp.v1': [
+      'desktop.mcp_status',
+      'desktop.mcp_connect',
+      'desktop.mcp_disconnect',
     ],
   };
   for (const capability of protocol.capabilities) {
@@ -93,6 +99,11 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
       'desktop.ai_credentials_delete',
     ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
     ...[
+      'desktop.mcp_status',
+      'desktop.mcp_connect',
+      'desktop.mcp_disconnect',
+    ].map((name) => ({ name, origins: ['https://keco-studio-main.vercel.app'] })),
+    ...[
       'desktop.skills_list',
       'desktop.skills_refresh_catalog',
       'desktop.skills_install',
@@ -104,7 +115,10 @@ test('desktop manifest has one narrow remote WebView and origin-scoped bridge su
   assert.deepEqual(manifest.security.navigation.allowed_origins, ['https://keco-studio-main.vercel.app']);
   assert.deepEqual(manifest.security.navigation.external_links, {
     action: 'open_system_browser',
-    allowed_urls: ['https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/authorize*'],
+    allowed_urls: [
+      'https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/authorize*',
+      'https://lulrcirmwwvvnupmwqcq.supabase.co/auth/v1/oauth/authorize*',
+    ],
   });
   assert.deepEqual(manifest.windows, [{
     label: 'main', title: 'Keco Studio', width: 1280, height: 800, restore_state: true,
@@ -142,6 +156,21 @@ test('AI credentials use a fixed write-only origin-scoped bridge', () => {
   assert.doesNotMatch(source, /std\.debug\.print/);
 });
 
+test('Keco MCP uses three fixed origin-scoped commands without a token read command', () => {
+  const manifest = JSON.parse(read('app.json'));
+  const source = read('src/main.zig');
+  const names = ['desktop.mcp_status', 'desktop.mcp_connect', 'desktop.mcp_disconnect'];
+  for (const name of names) {
+    assert.deepEqual(manifest.bridge.commands.find((command) => command.name === name), {
+      name,
+      origins: ['https://keco-studio-main.vercel.app'],
+    });
+    assert.match(source, new RegExp(name.replaceAll('.', '\\.')));
+  }
+  assert.equal(manifest.bridge.commands.some(({ name }) => /mcp.*token|token.*mcp/i.test(name)), false);
+  assert.doesNotMatch(source, /desktop\.mcp_(?:get_token|read_credential)/);
+});
+
 test('desktop shell opens the fixed production URL with one narrow OAuth bridge command', () => {
   const source = read('src/main.zig');
 
@@ -175,6 +204,9 @@ test('desktop exposes fixed Agent status and Skill management commands', () => {
     'desktop.ai_credentials_status',
     'desktop.ai_credentials_set',
     'desktop.ai_credentials_delete',
+    'desktop.mcp_status',
+    'desktop.mcp_connect',
+    'desktop.mcp_disconnect',
     'desktop.skills_list',
     'desktop.skills_refresh_catalog',
     'desktop.skills_install',
@@ -202,7 +234,7 @@ test('desktop exposes fixed Agent status and Skill management commands', () => {
   const bridge = source.slice(source.indexOf('fn bridge('), source.indexOf('fn getRuntimeInfo('));
   const handlerNames = [...bridge.matchAll(/\.name = "([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(handlerNames, commandNames);
-  assert.match(source, /bridge_handlers: \[17\]native_sdk\.bridge\.AsyncHandler/);
+  assert.match(source, /bridge_handlers: \[20\]native_sdk\.bridge\.AsyncHandler/);
   assert.deepEqual(manifest.bridge.commands.map(({ name }) => name), commandNames);
   assert.deepEqual(manifest.capabilities, ['webview', 'js_bridge', 'open_url', 'credentials']);
   const agentHandler = source.slice(source.indexOf('fn getAgentStatus('), source.indexOf('fn beginGoogleOAuth('));
