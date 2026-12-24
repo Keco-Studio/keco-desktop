@@ -1,6 +1,7 @@
 const std = @import("std");
 const host = @import("host");
 const installer = @import("installer");
+const mcp_client = @import("mcp_client");
 const service = @import("service");
 const store = @import("store");
 
@@ -50,6 +51,31 @@ const FakeRefresher = struct {
     fn refresh(context: *anyopaque) anyerror!void {
         const self: *FakeRefresher = @ptrCast(@alignCast(context));
         self.refresh_count += 1;
+    }
+};
+
+const FakeMcpProbe = struct {
+    calls: usize = 0,
+    available: bool = false,
+
+    fn interface(self: *FakeMcpProbe) service.McpProbe {
+        return .{ .context = self, .probeFn = probe };
+    }
+
+    fn probe(context: *anyopaque, token: []const u8) anyerror!mcp_client.ProbeResult {
+        const self: *FakeMcpProbe = @ptrCast(@alignCast(context));
+        try std.testing.expectEqualStrings("secret-token", token);
+        self.calls += 1;
+        return .{ .tool_count = 7 };
+    }
+
+    fn availabilityInterface(self: *FakeMcpProbe) service.McpAvailability {
+        return .{ .context = self, .setFn = setAvailable };
+    }
+
+    fn setAvailable(context: *anyopaque, available: bool) void {
+        const self: *FakeMcpProbe = @ptrCast(@alignCast(context));
+        self.available = available;
     }
 };
 
@@ -181,4 +207,35 @@ test "native service rejects unknown request fields and performs local disable a
     var empty = try durable.list();
     defer empty.deinit();
     try std.testing.expectEqual(@as(usize, 0), empty.skills.len);
+}
+
+test "native service probes MCP and returns only public state" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var durable = try store.Store.open(std.testing.allocator, std.testing.io, tmp.dir);
+    defer durable.deinit();
+    var pipeline = FakePipeline{};
+    var engine = installer.Installer.init(std.testing.allocator, std.testing.io, &durable, pipeline.interface());
+    defer engine.deinit();
+    var subject = service.NativeSkillService.init(std.testing.allocator, &durable, &engine);
+    defer subject.deinit();
+    var probe = FakeMcpProbe{};
+    subject.setMcpProbe(probe.interface(), probe.availabilityInterface());
+    const api = subject.interface();
+
+    const connected = try api.dispatchFn(api.context, .mcp_probe, "{\"accessToken\":\"secret-token\"}");
+    try std.testing.expectEqualStrings("{\"status\":\"connected\",\"toolCount\":7}", connected);
+    try std.testing.expect(std.mem.indexOf(u8, connected, "secret-token") == null);
+    try std.testing.expect(probe.available);
+    try std.testing.expectEqual(@as(usize, 1), probe.calls);
+    try std.testing.expectEqualStrings(
+        "{\"status\":\"connected\",\"toolCount\":7}",
+        try api.dispatchFn(api.context, .mcp_status, "{}"),
+    );
+
+    try std.testing.expectEqualStrings(
+        "{\"status\":\"disconnected\"}",
+        try api.dispatchFn(api.context, .mcp_disconnect, "{}"),
+    );
+    try std.testing.expect(!probe.available);
 }

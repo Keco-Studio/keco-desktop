@@ -10,6 +10,9 @@ pub const Method = enum {
     skills_cancel,
     skills_set_enabled,
     skills_uninstall,
+    mcp_probe,
+    mcp_status,
+    mcp_disconnect,
 
     pub fn parse(name: []const u8) ?Method {
         const names = .{
@@ -21,6 +24,9 @@ pub const Method = enum {
             .{ "skills.cancel", Method.skills_cancel },
             .{ "skills.set_enabled", Method.skills_set_enabled },
             .{ "skills.uninstall", Method.skills_uninstall },
+            .{ "mcp.probe", Method.mcp_probe },
+            .{ "mcp.status", Method.mcp_status },
+            .{ "mcp.disconnect", Method.mcp_disconnect },
         };
         inline for (names) |entry| {
             if (std.mem.eql(u8, name, entry[0])) return entry[1];

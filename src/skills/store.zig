@@ -239,6 +239,24 @@ pub const Store = struct {
         });
     }
 
+    pub fn setDependencyStatus(self: *Store, id: []const u8, available: bool) !void {
+        var current = try self.list();
+        defer current.deinit();
+        const found = current.find(id) orelse return error.UnknownSkill;
+        try self.commitSkill(.{
+            .id = found.id,
+            .active_version = found.active_version,
+            .previous_version = found.previous_version,
+            .enabled = found.enabled,
+            .status = if (available)
+                if (found.enabled) .ready else .disabled
+            else
+                .missing_dependency,
+            .accepted_manifest_digest = found.accepted_manifest_digest,
+            .accepted_permissions_digest = found.accepted_permissions_digest,
+        });
+    }
+
     pub fn markFailed(self: *Store, id: []const u8) !void {
         var current = try self.list();
         defer current.deinit();

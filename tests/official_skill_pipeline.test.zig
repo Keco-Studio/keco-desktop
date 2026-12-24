@@ -77,6 +77,28 @@ test "official pipeline refreshes resolves verifies and extracts a signed fixtur
         "keco-create-character-animation",
         candidate,
     );
+    try tmp.dir.createDirPath(std.testing.io, "packages/keco-create-character-animation");
+    try tmp.dir.rename(
+        "staging/0123456789abcdef0123456789abcdef",
+        tmp.dir,
+        "packages/keco-create-character-animation/1.0.0",
+        std.testing.io,
+    );
+    const installed = try pipeline.revalidateInstalledFn(
+        pipeline.context,
+        "keco-create-character-animation",
+        "1.0.0",
+    );
+    try std.testing.expect(installed.requires_keco_mcp);
+    try std.testing.expect(installed.dependency_available);
+
+    subject.setKecoMcpAvailable(false);
+    const disconnected = try pipeline.revalidateInstalledFn(
+        pipeline.context,
+        "keco-create-character-animation",
+        "1.0.0",
+    );
+    try std.testing.expect(!disconnected.dependency_available);
 }
 
 test "official pipeline performs a verified refresh on first resolve" {

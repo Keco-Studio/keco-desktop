@@ -323,6 +323,14 @@ pub fn build(b: *std.Build) void {
     const mcp_client_tests = b.addTest(.{ .root_module = mcp_client_tests_mod });
     test_step.dependOn(&b.addRunArtifact(mcp_client_tests).step);
 
+    const mcp_state_mod = localModule(b, target, optimize, "src/agent/mcp_state.zig");
+    mcp_state_mod.addImport("mcp_client", mcp_client_mod);
+    const mcp_state_tests_mod = localModule(b, target, optimize, "tests/mcp_state.test.zig");
+    mcp_state_tests_mod.addImport("mcp_client", mcp_client_mod);
+    mcp_state_tests_mod.addImport("mcp_state", mcp_state_mod);
+    const mcp_state_tests = b.addTest(.{ .root_module = mcp_state_tests_mod });
+    test_step.dependOn(&b.addRunArtifact(mcp_state_tests).step);
+
     const url_policy_mod = localModule(b, target, optimize, "src/url_policy.zig");
     const url_policy_tests_mod = localModule(b, target, optimize, "tests/url_policy.test.zig");
     url_policy_tests_mod.addImport("url_policy", url_policy_mod);
@@ -514,11 +522,14 @@ pub fn build(b: *std.Build) void {
     const agent_service_mod = localModule(b, target, optimize, "src/agent/service.zig");
     agent_service_mod.addImport("host", agent_host_mod);
     agent_service_mod.addImport("installer", skill_installer_mod);
+    agent_service_mod.addImport("mcp_client", mcp_client_mod);
+    agent_service_mod.addImport("mcp_state", mcp_state_mod);
     agent_service_mod.addImport("store", skill_store_mod);
     const agent_service_tests_mod = localModule(b, target, optimize, "tests/agent_service.test.zig");
     agent_service_tests_mod.addImport("service", agent_service_mod);
     agent_service_tests_mod.addImport("host", agent_host_mod);
     agent_service_tests_mod.addImport("installer", skill_installer_mod);
+    agent_service_tests_mod.addImport("mcp_client", mcp_client_mod);
     agent_service_tests_mod.addImport("store", skill_store_mod);
     const agent_service_tests = b.addTest(.{ .root_module = agent_service_tests_mod });
     test_step.dependOn(&b.addRunArtifact(agent_service_tests).step);
@@ -672,6 +683,11 @@ fn addAgentExecutable(
     const service_mod = localModule(b, target, optimize, "src/agent/service.zig");
     service_mod.addImport("host", host_mod);
     service_mod.addImport("installer", installer_mod);
+    const mcp_client_mod = localModule(b, target, optimize, "src/mcp/client.zig");
+    const mcp_state_mod = localModule(b, target, optimize, "src/agent/mcp_state.zig");
+    mcp_state_mod.addImport("mcp_client", mcp_client_mod);
+    service_mod.addImport("mcp_client", mcp_client_mod);
+    service_mod.addImport("mcp_state", mcp_state_mod);
     service_mod.addImport("store", store_mod);
     const main_mod = localModule(b, target, optimize, "src/agent_main.zig");
     main_mod.addImport("build_options", options_mod);
@@ -680,6 +696,7 @@ fn addAgentExecutable(
     main_mod.addImport("http_transport", http_transport_mod);
     main_mod.addImport("ipc", ipc_mod);
     main_mod.addImport("installer", installer_mod);
+    main_mod.addImport("mcp_client", mcp_client_mod);
     main_mod.addImport("official_pipeline", official_pipeline_mod);
     main_mod.addImport("protocol", protocol_mod);
     main_mod.addImport("service", service_mod);

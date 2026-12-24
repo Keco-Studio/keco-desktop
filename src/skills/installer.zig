@@ -18,6 +18,7 @@ pub const Revalidation = struct {
     permissions_digest: [32]u8,
     runtime_compatible: bool,
     dependency_available: bool,
+    requires_keco_mcp: bool = false,
 };
 
 pub const PreparedIntent = struct {
@@ -205,6 +206,23 @@ pub const Installer = struct {
                 return error.ApprovalRequired;
         }
         try self.store.setEnabled(skill_id, enabled);
+    }
+
+    pub fn reconcileDependencies(self: *Installer, keco_mcp_available: bool) !void {
+        if (self.active != null) return error.OperationBusy;
+        var mutation = try self.store.acquireMutation();
+        defer mutation.release();
+        var installed = try self.store.list();
+        defer installed.deinit();
+        for (installed.skills) |record| {
+            const validation = try self.pipeline.revalidateInstalled(record.id, record.active_version);
+            if (!validation.requires_keco_mcp) continue;
+            if (!validation.runtime_compatible) return error.IncompatibleRuntime;
+            if (!std.crypto.timing_safe.eql([32]u8, validation.manifest_digest, record.accepted_manifest_digest) or
+                !std.crypto.timing_safe.eql([32]u8, validation.permissions_digest, record.accepted_permissions_digest))
+                return error.ApprovalRequired;
+            try self.store.setDependencyStatus(record.id, keco_mcp_available);
+        }
     }
 
     pub fn uninstall(self: *Installer, skill_id: []const u8) !void {

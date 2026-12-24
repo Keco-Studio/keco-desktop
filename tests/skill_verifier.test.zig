@@ -170,4 +170,32 @@ test "packaging fixture package verifies and extracts without translation" {
     try checked.verifyAndExtract(std.testing.allocator, std.testing.io, bytes, signature, catalog_entry.?, tmp.dir);
     const output = try tmp.dir.openFile(std.testing.io, "SKILL.md", .{});
     output.close(std.testing.io);
+
+    var installed_dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true });
+    defer installed_dir.close(std.testing.io);
+    const installed = try checked.inspectInstalled(
+        std.testing.allocator,
+        std.testing.io,
+        installed_dir,
+        skill_id,
+        "1.0.0",
+        "1.0.0",
+    );
+    try std.testing.expectEqual(metadata.manifest_digest, installed.manifest_digest);
+    try std.testing.expectEqual(metadata.permissions_digest, installed.permissions_digest);
+    try std.testing.expect(installed.runtime_compatible);
+    try std.testing.expect(installed.requires_keco_mcp);
+
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "SKILL.md",
+        .data = "---\nname: keco-create-character-animation\n---\ntampered\n",
+    });
+    try std.testing.expectError(error.FileDigestMismatch, checked.inspectInstalled(
+        std.testing.allocator,
+        std.testing.io,
+        installed_dir,
+        skill_id,
+        "1.0.0",
+        "1.0.0",
+    ));
 }

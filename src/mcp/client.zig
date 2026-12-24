@@ -35,6 +35,126 @@ pub const Exchange = struct {
     }
 };
 
+pub const StdHttpExchange = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    client: std.http.Client,
+    storage: ?[]u8 = null,
+    content_type: [128]u8 = undefined,
+    content_type_len: usize = 0,
+    session_id: [max_session_id_bytes]u8 = undefined,
+    session_id_len: usize = 0,
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) StdHttpExchange {
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .client = .{ .allocator = allocator, .io = io },
+        };
+    }
+
+    pub fn deinit(self: *StdHttpExchange) void {
+        self.clearStorage();
+        self.client.deinit();
+        self.* = undefined;
+    }
+
+    pub fn interface(self: *StdHttpExchange) Exchange {
+        return .{ .context = self, .requestFn = request };
+    }
+
+    fn request(context: *anyopaque, request_value: Request) anyerror!Response {
+        const self: *StdHttpExchange = @ptrCast(@alignCast(context));
+        self.clearStorage();
+        if (!std.mem.eql(u8, request_value.endpoint, endpoint)) return error.UntrustedMcpEndpoint;
+        try validateSecret(request_value.access_token);
+        if (request_value.body.len == 0 or request_value.body.len > 64 * 1024)
+            return error.InvalidMcpRequest;
+        if (request_value.session_id) |value| try validateSessionId(value);
+
+        var authorization: [max_access_token_bytes + 7]u8 = undefined;
+        defer std.crypto.secureZero(u8, &authorization);
+        const authorization_value = try std.fmt.bufPrint(
+            &authorization,
+            "Bearer {s}",
+            .{request_value.access_token},
+        );
+        var headers: [5]std.http.Header = undefined;
+        headers[0] = .{ .name = "authorization", .value = authorization_value };
+        headers[1] = .{ .name = "content-type", .value = "application/json" };
+        headers[2] = .{ .name = "accept", .value = "application/json" };
+        headers[3] = .{ .name = "MCP-Protocol-Version", .value = protocol_version };
+        var header_count: usize = 4;
+        if (request_value.session_id) |value| {
+            headers[header_count] = .{ .name = "MCP-Session-Id", .value = value };
+            header_count += 1;
+        }
+
+        const uri = try std.Uri.parse(endpoint);
+        var http_request = try self.client.request(.POST, uri, .{
+            .keep_alive = false,
+            .redirect_behavior = .not_allowed,
+            .headers = .{ .accept_encoding = .{ .override = "identity" } },
+            .privileged_headers = headers[0..header_count],
+        });
+        defer http_request.deinit();
+        http_request.transfer_encoding = .{ .content_length = request_value.body.len };
+        var request_body = try http_request.sendBodyUnflushed(&.{});
+        try request_body.writer.writeAll(request_value.body);
+        try request_body.end();
+        try http_request.connection.?.flush();
+
+        var response_head_buffer: [16 * 1024]u8 = undefined;
+        var response = try http_request.receiveHead(&response_head_buffer);
+        if (response.head.content_encoding != .identity)
+            return error.UnsupportedMcpResponse;
+        const content_type = response.head.content_type orelse "";
+        if (content_type.len > self.content_type.len) return error.InvalidMcpResponse;
+        @memcpy(self.content_type[0..content_type.len], content_type);
+        self.content_type_len = content_type.len;
+        const response_session = findHeader(response.head.bytes, "mcp-session-id");
+        if (response_session) |value| {
+            try validateSessionId(value);
+            @memcpy(self.session_id[0..value.len], value);
+            self.session_id_len = value.len;
+        }
+        if (response.head.content_length) |length| {
+            if (length > request_value.max_response_bytes) return error.McpResponseTooLarge;
+        }
+
+        const capacity = std.math.add(usize, request_value.max_response_bytes, 1) catch
+            return error.McpResponseTooLarge;
+        const storage = try self.allocator.alloc(u8, capacity);
+        errdefer self.allocator.free(storage);
+        var writer = std.Io.Writer.fixed(storage);
+        var transfer_buffer: [4096]u8 = undefined;
+        const reader = response.reader(&transfer_buffer);
+        _ = reader.streamRemaining(&writer) catch |err| switch (err) {
+            error.WriteFailed => return error.McpResponseTooLarge,
+            error.ReadFailed => return response.bodyErr() orelse error.HttpRequestFailed,
+        };
+        const body_len = writer.buffered().len;
+        if (body_len > request_value.max_response_bytes) return error.McpResponseTooLarge;
+        self.storage = storage;
+        return .{
+            .status = response.head.status,
+            .content_type = self.content_type[0..self.content_type_len],
+            .session_id = if (response_session != null)
+                self.session_id[0..self.session_id_len]
+            else
+                null,
+            .body = storage[0..body_len],
+        };
+    }
+
+    fn clearStorage(self: *StdHttpExchange) void {
+        if (self.storage) |bytes| self.allocator.free(bytes);
+        self.storage = null;
+        self.content_type_len = 0;
+        self.session_id_len = 0;
+    }
+};
+
 pub const ProbeResult = struct { tool_count: u16 };
 
 pub const Client = struct {
@@ -213,4 +333,16 @@ fn toolsListBody(id: u32, cursor: ?[]const u8, output: []u8) ![]const u8 {
     }
     try writer.writeAll("}}");
     return writer.buffered();
+}
+
+fn findHeader(head: []const u8, expected_name: []const u8) ?[]const u8 {
+    var lines = std.mem.splitSequence(u8, head, "\r\n");
+    _ = lines.next();
+    while (lines.next()) |line| {
+        if (line.len == 0) break;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (!std.ascii.eqlIgnoreCase(line[0..colon], expected_name)) continue;
+        return std.mem.trim(u8, line[colon + 1 ..], " \t");
+    }
+    return null;
 }

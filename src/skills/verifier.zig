@@ -58,6 +58,72 @@ pub const Verifier = struct {
         return verified.metadata;
     }
 
+    pub fn inspectInstalled(
+        self: Verifier,
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        package_dir: std.Io.Dir,
+        expected_id: []const u8,
+        expected_version: []const u8,
+        current_runtime_version: []const u8,
+    ) !VerifiedPackage {
+        _ = self;
+        _ = try types.SkillId.parse(expected_id);
+        _ = try types.StableVersion.parse(expected_version);
+        const manifest_bytes = package_dir.readFileAlloc(
+            io,
+            "keco-skill.json",
+            allocator,
+            .limited(types.Limits.manifest_bytes),
+        ) catch |err| switch (err) {
+            error.FileNotFound => return error.MissingManifest,
+            else => return err,
+        };
+        defer allocator.free(manifest_bytes);
+        var package_manifest = try manifest_module.Manifest.parse(allocator, manifest_bytes);
+        defer package_manifest.deinit();
+        if (!std.mem.eql(u8, package_manifest.id.slice(), expected_id) or
+            !std.mem.eql(u8, package_manifest.version(), expected_version))
+            return error.PackageIdentityMismatch;
+
+        var walker = try package_dir.walk(allocator);
+        defer walker.deinit();
+        var package_file_count: usize = 0;
+        while (try walker.next(io)) |entry| {
+            if (entry.kind == .directory) continue;
+            if (entry.kind != .file) return error.UnsupportedArchiveEntry;
+            if (std.mem.eql(u8, entry.path, "keco-skill.json")) continue;
+            package_file_count = std.math.add(usize, package_file_count, 1) catch
+                return error.ArchiveLimitExceeded;
+            if (package_file_count > types.Limits.files) return error.ArchiveLimitExceeded;
+            const expected_digest = package_manifest.fileDigest(entry.path) orelse
+                return error.UndeclaredFile;
+            const body = try entry.dir.readFileAlloc(
+                io,
+                entry.basename,
+                allocator,
+                .limited(types.Limits.file_bytes),
+            );
+            defer allocator.free(body);
+            var actual_digest: [Sha256.digest_length]u8 = undefined;
+            Sha256.hash(body, &actual_digest, .{});
+            if (!std.crypto.timing_safe.eql([Sha256.digest_length]u8, actual_digest, expected_digest))
+                return error.FileDigestMismatch;
+            if (std.mem.eql(u8, entry.path, "SKILL.md"))
+                try manifest_module.validateSkillMarkdown(body, expected_id);
+        }
+        if (package_file_count != package_manifest.fileCount()) return error.MissingFile;
+
+        var manifest_digest: [Sha256.digest_length]u8 = undefined;
+        Sha256.hash(manifest_bytes, &manifest_digest, .{});
+        return .{
+            .manifest_digest = manifest_digest,
+            .permissions_digest = package_manifest.permissionsDigest(),
+            .runtime_compatible = try package_manifest.runtimeCompatible(current_runtime_version),
+            .requires_keco_mcp = package_manifest.requiresMcp(.keco),
+        };
+    }
+
     fn inspectVerified(
         self: Verifier,
         allocator: std.mem.Allocator,

@@ -12,6 +12,7 @@ const FakePipeline = struct {
     version: []const u8 = "1.2.0",
     compatible: bool = true,
     dependency_available: bool = true,
+    requires_keco_mcp: bool = false,
     installed_manifest_digest: [32]u8 = digest(0x33),
     installed_permissions_digest: [32]u8 = digest(0x44),
     fail_phase: ?installer.OperationPhase = null,
@@ -67,6 +68,7 @@ const FakePipeline = struct {
             .permissions_digest = self.installed_permissions_digest,
             .runtime_compatible = self.compatible,
             .dependency_available = self.dependency_available,
+            .requires_keco_mcp = self.requires_keco_mcp,
         };
     }
 };
@@ -198,6 +200,44 @@ test "enable keeps a skill disabled until its dependency is available" {
     defer installed.deinit();
     try std.testing.expect(!installed.skills[0].enabled);
     try std.testing.expectEqual(store.InstalledStatus.missing_dependency, installed.skills[0].status);
+}
+
+test "dependency reconciliation unlocks without enabling and relocks without uninstalling" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var durable = try store.Store.open(std.testing.allocator, std.testing.io, tmp.dir);
+    defer durable.deinit();
+    try durable.commitSkill(.{
+        .id = "keco-create-map",
+        .active_version = "1.0.0",
+        .previous_version = null,
+        .enabled = false,
+        .status = .missing_dependency,
+        .accepted_manifest_digest = digest(0x33),
+        .accepted_permissions_digest = digest(0x44),
+    });
+    var fake = FakePipeline{
+        .dir = tmp.dir,
+        .io = std.testing.io,
+        .installed_manifest_digest = digest(0x33),
+        .installed_permissions_digest = digest(0x44),
+        .requires_keco_mcp = true,
+    };
+    var subject = installer.Installer.init(std.testing.allocator, std.testing.io, &durable, fake.interface());
+    defer subject.deinit();
+
+    try subject.reconcileDependencies(true);
+    var connected = try durable.list();
+    try std.testing.expectEqual(store.InstalledStatus.disabled, connected.skills[0].status);
+    try std.testing.expect(!connected.skills[0].enabled);
+    connected.deinit();
+
+    try subject.reconcileDependencies(false);
+    var disconnected = try durable.list();
+    defer disconnected.deinit();
+    try std.testing.expectEqual(store.InstalledStatus.missing_dependency, disconnected.skills[0].status);
+    try std.testing.expect(!disconnected.skills[0].enabled);
+    try std.testing.expectEqualStrings("keco-create-map", disconnected.skills[0].id);
 }
 
 test "enable requires new approval when revalidated digests differ" {

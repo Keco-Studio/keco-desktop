@@ -1,6 +1,8 @@
 const std = @import("std");
 const host = @import("host");
 const installer_module = @import("installer");
+const mcp_client = @import("mcp_client");
+const mcp_state = @import("mcp_state");
 const store_module = @import("store");
 
 const max_request_bytes = 64 * 1024;
@@ -14,11 +16,32 @@ pub const CatalogRefresher = struct {
     }
 };
 
+pub const McpProbe = struct {
+    context: *anyopaque,
+    probeFn: *const fn (*anyopaque, []const u8) anyerror!mcp_client.ProbeResult,
+
+    fn probe(self: McpProbe, access_token: []const u8) !mcp_client.ProbeResult {
+        return self.probeFn(self.context, access_token);
+    }
+};
+
+pub const McpAvailability = struct {
+    context: *anyopaque,
+    setFn: *const fn (*anyopaque, bool) void,
+
+    fn set(self: McpAvailability, available: bool) void {
+        self.setFn(self.context, available);
+    }
+};
+
 pub const NativeSkillService = struct {
     allocator: std.mem.Allocator,
     store: *store_module.Store,
     installer: *installer_module.Installer,
     catalog_refresher: ?CatalogRefresher = null,
+    mcp_probe: ?McpProbe = null,
+    mcp_availability: ?McpAvailability = null,
+    mcp: mcp_state.State = .{},
     response: ?[]u8 = null,
 
     pub fn init(
@@ -42,6 +65,11 @@ pub const NativeSkillService = struct {
         self.catalog_refresher = refresher;
     }
 
+    pub fn setMcpProbe(self: *NativeSkillService, probe: McpProbe, availability: McpAvailability) void {
+        self.mcp_probe = probe;
+        self.mcp_availability = availability;
+    }
+
     fn recover(context: *anyopaque) anyerror!void {
         const self: *NativeSkillService = @ptrCast(@alignCast(context));
         try self.installer.recover();
@@ -60,7 +88,51 @@ pub const NativeSkillService = struct {
             .skills_cancel => self.cancel(body),
             .skills_set_enabled => self.setEnabled(body),
             .skills_uninstall => self.uninstall(body),
+            .mcp_probe => self.probeMcp(body),
+            .mcp_status => self.mcpStatus(body),
+            .mcp_disconnect => self.disconnectMcp(body),
         };
+    }
+
+    fn probeMcp(self: *NativeSkillService, body: []const u8) ![]const u8 {
+        var parsed = try parseObject(self.allocator, body, &.{"accessToken"});
+        defer parsed.deinit();
+        const access_token = try stringField(parsed.value.object, "accessToken");
+        defer std.crypto.secureZero(u8, @constCast(access_token));
+        const probe = self.mcp_probe orelse return error.McpUnavailable;
+        const result = probe.probe(access_token) catch |err| {
+            self.mcp.recordFailure(err);
+            return self.mcpStatusJson();
+        };
+        if (self.mcp_availability) |availability| availability.set(true);
+        self.installer.reconcileDependencies(true) catch |err| {
+            if (self.mcp_availability) |availability| availability.set(false);
+            return err;
+        };
+        self.mcp.recordProbe(result, 0);
+        return self.mcpStatusJson();
+    }
+
+    fn mcpStatus(self: *NativeSkillService, body: []const u8) ![]const u8 {
+        var parsed = try parseObject(self.allocator, body, &.{});
+        defer parsed.deinit();
+        return self.mcpStatusJson();
+    }
+
+    fn disconnectMcp(self: *NativeSkillService, body: []const u8) ![]const u8 {
+        var parsed = try parseObject(self.allocator, body, &.{});
+        defer parsed.deinit();
+        if (self.mcp_availability) |availability| availability.set(false);
+        try self.installer.reconcileDependencies(false);
+        self.mcp.disconnect();
+        return self.mcpStatusJson();
+    }
+
+    fn mcpStatusJson(self: *NativeSkillService) ![]const u8 {
+        var output: std.Io.Writer.Allocating = .init(self.allocator);
+        errdefer output.deinit();
+        try self.mcp.writePublicJson(&output.writer);
+        return self.own(try output.toOwnedSlice());
     }
 
     fn refreshCatalog(self: *NativeSkillService, body: []const u8) ![]const u8 {

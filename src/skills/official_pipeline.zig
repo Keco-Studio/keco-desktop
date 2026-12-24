@@ -77,6 +77,10 @@ pub const OfficialPipeline = struct {
         };
     }
 
+    pub fn setKecoMcpAvailable(self: *OfficialPipeline, available: bool) void {
+        self.keco_mcp_available = available;
+    }
+
     fn resolve(
         context: *anyopaque,
         _: installer.OperationKind,
@@ -161,11 +165,32 @@ pub const OfficialPipeline = struct {
     }
 
     fn revalidateInstalled(
-        _: *anyopaque,
-        _: []const u8,
-        _: []const u8,
+        context: *anyopaque,
+        id: []const u8,
+        version: []const u8,
     ) anyerror!installer.Revalidation {
-        return error.CatalogUnavailable;
+        const self: *OfficialPipeline = @ptrCast(@alignCast(context));
+        _ = try types.SkillId.parse(id);
+        _ = try types.StableVersion.parse(version);
+        var path_buffer: [256]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buffer, "packages/{s}/{s}", .{ id, version });
+        var package_dir = try self.root.openDir(self.io, path, .{ .iterate = true });
+        defer package_dir.close(self.io);
+        const checked = try self.verifier.inspectInstalled(
+            self.allocator,
+            self.io,
+            package_dir,
+            id,
+            version,
+            self.current_runtime_version,
+        );
+        return .{
+            .manifest_digest = checked.manifest_digest,
+            .permissions_digest = checked.permissions_digest,
+            .runtime_compatible = checked.runtime_compatible,
+            .dependency_available = !checked.requires_keco_mcp or self.keco_mcp_available,
+            .requires_keco_mcp = checked.requires_keco_mcp,
+        };
     }
 
     fn clearPending(self: *OfficialPipeline) void {

@@ -6,6 +6,7 @@ const host = @import("host");
 const http_transport_module = @import("http_transport");
 const ipc = @import("ipc");
 const installer_module = @import("installer");
+const mcp_client_module = @import("mcp_client");
 const official_pipeline_module = @import("official_pipeline");
 const protocol = @import("protocol");
 const service_module = @import("service");
@@ -14,6 +15,29 @@ const trusted_key = @import("trusted_key");
 
 const runtime_version_stamp = "runtime-version=" ++ build_options.product_version ++ "\x00";
 const profile = "default";
+
+const AgentMcpRuntime = struct {
+    client: *mcp_client_module.Client,
+    pipeline: ?*official_pipeline_module.OfficialPipeline,
+
+    fn probeInterface(self: *AgentMcpRuntime) service_module.McpProbe {
+        return .{ .context = self, .probeFn = probe };
+    }
+
+    fn availabilityInterface(self: *AgentMcpRuntime) service_module.McpAvailability {
+        return .{ .context = self, .setFn = setAvailable };
+    }
+
+    fn probe(context: *anyopaque, access_token: []const u8) anyerror!mcp_client_module.ProbeResult {
+        const self: *AgentMcpRuntime = @ptrCast(@alignCast(context));
+        return self.client.probe(access_token);
+    }
+
+    fn setAvailable(context: *anyopaque, available: bool) void {
+        const self: *AgentMcpRuntime = @ptrCast(@alignCast(context));
+        if (self.pipeline) |pipeline| pipeline.setKecoMcpAvailable(available);
+    }
+};
 
 const UnavailablePipeline = struct {
     fn interface(self: *UnavailablePipeline) installer_module.Pipeline {
@@ -102,6 +126,17 @@ pub fn main(init: std.process.Init) !void {
         .context = value,
         .refreshFn = refreshOfficialCatalog,
     });
+    var mcp_http_exchange = mcp_client_module.StdHttpExchange.init(init.gpa, init.io);
+    defer mcp_http_exchange.deinit();
+    var mcp_client = mcp_client_module.Client.init(init.gpa, mcp_http_exchange.interface());
+    var mcp_runtime = AgentMcpRuntime{
+        .client = &mcp_client,
+        .pipeline = if (official_pipeline) |*value| value else null,
+    };
+    native_service.setMcpProbe(
+        mcp_runtime.probeInterface(),
+        mcp_runtime.availabilityInterface(),
+    );
     var agent = host.KecoAgent.init(init.gpa, secret, native_service.interface());
     defer agent.deinit();
     try agent.start();
