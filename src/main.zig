@@ -1378,7 +1378,12 @@ const McpOAuthWorker = struct {
 
     fn complete(self: *McpOAuthWorker) !void {
         defer self.transaction.clear();
-        const code = try oauth.acceptLoopbackCallback(self.io, &self.listener, &self.transaction, &self.control);
+        const code = try oauth.acceptLoopbackCallbackRequiringState(
+            self.io,
+            &self.listener,
+            &self.transaction,
+            &self.control,
+        );
         var redirect_buffer: [128]u8 = undefined;
         const redirect_uri = try self.transaction.callbackUrl(&redirect_buffer);
         var payload_buffer: [8192]u8 = undefined;

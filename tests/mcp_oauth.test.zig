@@ -44,6 +44,24 @@ test "registration and authorization bind the loopback redirect resource and PKC
     try std.testing.expect(std.mem.indexOf(u8, authorization, "resource=https%3A%2F%2Flulrcirmwwvvnupmwqcq.supabase.co%2Ffunctions%2Fv1%2Fmcp") != null);
 }
 
+test "MCP callback requires the exact OAuth state" {
+    var transaction = oauth.Transaction.forTest("state-value", "verifier-value");
+    try std.testing.expectError(
+        error.StateRequired,
+        transaction.consumeCallbackRequiringState("/auth/desktop/callback?code=code-value"),
+    );
+    try std.testing.expectError(
+        error.StateMismatch,
+        transaction.consumeCallbackRequiringState("/auth/desktop/callback?code=code-value&state=wrong"),
+    );
+    try std.testing.expectEqualStrings(
+        "code-value",
+        try transaction.consumeCallbackRequiringState(
+            "/auth/desktop/callback?code=code-value&state=state-value",
+        ),
+    );
+}
+
 test "OAuth response parsers copy only bounded public client and token values" {
     var client_buffer: [128]u8 = undefined;
     const client_id = try subject.parseClientRegistration(

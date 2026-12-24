@@ -131,6 +131,18 @@ pub const Transaction = struct {
     }
 
     pub fn consumeCallback(self: *Transaction, request_target: []const u8) ![]const u8 {
+        return self.consumeCallbackWithStatePolicy(request_target, false);
+    }
+
+    pub fn consumeCallbackRequiringState(self: *Transaction, request_target: []const u8) ![]const u8 {
+        return self.consumeCallbackWithStatePolicy(request_target, true);
+    }
+
+    fn consumeCallbackWithStatePolicy(
+        self: *Transaction,
+        request_target: []const u8,
+        require_state: bool,
+    ) ![]const u8 {
         if (self.consumed) return error.CallbackAlreadyConsumed;
         const callback_path = "/auth/desktop/callback";
         if (!std.mem.startsWith(u8, request_target, callback_path ++ "?")) return error.InvalidCallback;
@@ -164,6 +176,7 @@ pub const Transaction = struct {
             }
         }
         if (!has_code) return error.InvalidCallback;
+        if (require_state and !has_state) return error.StateRequired;
         if (has_state and !std.mem.eql(u8, parsed_state[0..parsed_state_len], self.stateValue())) return error.StateMismatch;
 
         self.consumed = true;
@@ -236,6 +249,23 @@ pub fn acceptLoopbackCallback(io: std.Io, listener: *std.Io.net.Server, transact
     );
 }
 
+pub fn acceptLoopbackCallbackRequiringState(
+    io: std.Io,
+    listener: *std.Io.net.Server,
+    transaction: *Transaction,
+    control: *CallbackControl,
+) ![]const u8 {
+    return acceptLoopbackCallbackWithPolicy(
+        io,
+        listener,
+        transaction,
+        control,
+        std.Io.Duration.fromNanoseconds(timeout_ns),
+        std.Io.Duration.fromSeconds(10),
+        true,
+    );
+}
+
 pub fn acceptLoopbackCallbackWithTimeout(
     io: std.Io,
     listener: *std.Io.net.Server,
@@ -260,6 +290,26 @@ pub fn acceptLoopbackCallbackWithTimeoutAndConnectionTimeout(
     control: *CallbackControl,
     timeout_duration: std.Io.Duration,
     connection_timeout: std.Io.Duration,
+) ![]const u8 {
+    return acceptLoopbackCallbackWithPolicy(
+        io,
+        listener,
+        transaction,
+        control,
+        timeout_duration,
+        connection_timeout,
+        false,
+    );
+}
+
+fn acceptLoopbackCallbackWithPolicy(
+    io: std.Io,
+    listener: *std.Io.net.Server,
+    transaction: *Transaction,
+    control: *CallbackControl,
+    timeout_duration: std.Io.Duration,
+    connection_timeout: std.Io.Duration,
+    require_state: bool,
 ) ![]const u8 {
     var deadline = Deadline{ .control = control, .duration = timeout_duration };
     defer control.closeListener(io);
@@ -302,10 +352,16 @@ pub fn acceptLoopbackCallbackWithTimeoutAndConnectionTimeout(
                 request.respond(callbackFailureHtml, .{ .keep_alive = false }) catch {};
                 break :connection;
             }
-            const code = transaction.consumeCallback(request.head.target) catch {
-                request.respond(callbackFailureHtml, .{ .keep_alive = false }) catch {};
-                break :connection;
-            };
+            const code = if (require_state)
+                transaction.consumeCallbackRequiringState(request.head.target) catch {
+                    request.respond(callbackFailureHtml, .{ .keep_alive = false }) catch {};
+                    break :connection;
+                }
+            else
+                transaction.consumeCallback(request.head.target) catch {
+                    request.respond(callbackFailureHtml, .{ .keep_alive = false }) catch {};
+                    break :connection;
+                };
             try request.respond(callbackSuccessHtml, .{ .keep_alive = false });
             return code;
         }
