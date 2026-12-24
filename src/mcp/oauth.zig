@@ -21,6 +21,72 @@ pub const TokenSet = struct {
     expires_in: u32,
 };
 
+pub const MainThreadGate = struct {
+    thread_id: std.Thread.Id,
+
+    pub fn capture() MainThreadGate {
+        return .{ .thread_id = std.Thread.getCurrentId() };
+    }
+
+    pub fn assertCurrent(self: MainThreadGate) !void {
+        if (std.Thread.getCurrentId() != self.thread_id) return error.WrongThread;
+    }
+};
+
+pub const PendingSession = struct {
+    client_id: [max_client_id_bytes]u8 = [_]u8{0} ** max_client_id_bytes,
+    client_id_len: usize = 0,
+    access_token: [max_token_bytes]u8 = [_]u8{0} ** max_token_bytes,
+    access_token_len: usize = 0,
+    refresh_token: [max_token_bytes]u8 = [_]u8{0} ** max_token_bytes,
+    refresh_token_len: usize = 0,
+    expires_at_unix: i64 = 0,
+
+    pub fn init(client_id: []const u8, tokens: TokenSet, now_unix: i64) !PendingSession {
+        try validateValue(client_id, max_client_id_bytes);
+        try validateValue(tokens.access_token, max_token_bytes);
+        try validateValue(tokens.refresh_token, max_token_bytes);
+        if (tokens.expires_in == 0) return error.InvalidTokenResponse;
+
+        var pending = PendingSession{
+            .client_id_len = client_id.len,
+            .access_token_len = tokens.access_token.len,
+            .refresh_token_len = tokens.refresh_token.len,
+            .expires_at_unix = std.math.add(
+                i64,
+                now_unix,
+                @as(i64, @intCast(tokens.expires_in)),
+            ) catch return error.InvalidTokenResponse,
+        };
+        @memcpy(pending.client_id[0..client_id.len], client_id);
+        @memcpy(pending.access_token[0..tokens.access_token.len], tokens.access_token);
+        @memcpy(pending.refresh_token[0..tokens.refresh_token.len], tokens.refresh_token);
+        return pending;
+    }
+
+    pub fn clientId(self: *const PendingSession) []const u8 {
+        return self.client_id[0..self.client_id_len];
+    }
+
+    pub fn accessToken(self: *const PendingSession) []const u8 {
+        return self.access_token[0..self.access_token_len];
+    }
+
+    pub fn refreshToken(self: *const PendingSession) []const u8 {
+        return self.refresh_token[0..self.refresh_token_len];
+    }
+
+    pub fn clear(self: *PendingSession) void {
+        std.crypto.secureZero(u8, &self.client_id);
+        std.crypto.secureZero(u8, &self.access_token);
+        std.crypto.secureZero(u8, &self.refresh_token);
+        self.client_id_len = 0;
+        self.access_token_len = 0;
+        self.refresh_token_len = 0;
+        self.expires_at_unix = 0;
+    }
+};
+
 pub fn parseMetadata(source: []const u8) !Metadata {
     const Wire = struct {
         resource: []const u8,

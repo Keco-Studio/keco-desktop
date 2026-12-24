@@ -84,6 +84,53 @@ test "OAuth response parsers copy only bounded public client and token values" {
     ));
 }
 
+test "pending OAuth session owns token bytes until the main thread stores them" {
+    var client_id = [_]u8{ 'c', 'l', 'i', 'e', 'n', 't' };
+    var access_token = [_]u8{ 'a', 'c', 'c', 'e', 's', 's' };
+    var refresh_token = [_]u8{ 'r', 'e', 'f', 'r', 'e', 's', 'h' };
+    var pending = try subject.PendingSession.init(
+        &client_id,
+        .{
+            .access_token = &access_token,
+            .refresh_token = &refresh_token,
+            .expires_in = 3600,
+        },
+        1798120000,
+    );
+    defer pending.clear();
+
+    @memset(&client_id, 0);
+    @memset(&access_token, 0);
+    @memset(&refresh_token, 0);
+
+    try std.testing.expectEqualStrings("client", pending.clientId());
+    try std.testing.expectEqualStrings("access", pending.accessToken());
+    try std.testing.expectEqualStrings("refresh", pending.refreshToken());
+    try std.testing.expectEqual(@as(i64, 1798123600), pending.expires_at_unix);
+}
+
+test "MCP OAuth finalization rejects a worker thread" {
+    const Context = struct {
+        gate: *const subject.MainThreadGate,
+        result: ?anyerror = null,
+
+        fn run(self: *@This()) void {
+            self.gate.assertCurrent() catch |err| {
+                self.result = err;
+                return;
+            };
+        }
+    };
+
+    const gate = subject.MainThreadGate.capture();
+    try gate.assertCurrent();
+
+    var context = Context{ .gate = &gate };
+    const worker = try std.Thread.spawn(.{}, Context.run, .{&context});
+    worker.join();
+    try std.testing.expectEqual(error.WrongThread, context.result.?);
+}
+
 test "public OAuth errors are stable and never include response bodies" {
     try std.testing.expectEqualStrings("authorization_denied", subject.publicError(error.AuthorizationDenied));
     try std.testing.expectEqualStrings("invalid_oauth_response", subject.publicError(error.InvalidTokenResponse));

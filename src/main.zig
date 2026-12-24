@@ -56,6 +56,7 @@ const App = struct {
     mcp_oauth_active: bool = false,
     mcp_oauth_worker: ?*McpOAuthWorker = null,
     mcp_last_error: ?McpPublicError = null,
+    mcp_main_thread: mcp_oauth.MainThreadGate,
     bridge_handlers: [20]native_sdk.bridge.AsyncHandler = undefined,
 
     fn app(self: *@This()) native_sdk.App {
@@ -606,7 +607,10 @@ const App = struct {
             return;
         }
         self.cancelMcpOAuthWorker();
-        var native_store = NativeMcpCredentialStore{ .runtime = runtime };
+        var native_store = NativeMcpCredentialStore{
+            .runtime = runtime,
+            .main_thread = self.mcp_main_thread,
+        };
         var confirmation = AcceptedMcpConfirmation{};
         const result = mcp_bridge.disconnect(
             self.allocator,
@@ -629,7 +633,10 @@ const App = struct {
 
     fn probeStoredMcp(self: *App) !?[]u8 {
         const runtime = self.runtime orelse return error.RuntimeUnavailable;
-        var native_store = NativeMcpCredentialStore{ .runtime = runtime };
+        var native_store = NativeMcpCredentialStore{
+            .runtime = runtime,
+            .main_thread = self.mcp_main_thread,
+        };
         var decoded = try mcp_bridge.load(self.allocator, native_store.interface()) orelse return null;
         defer decoded.clearAndDeinit();
         const now_unix = std.Io.Clock.real.now(self.io).toSeconds();
@@ -759,7 +766,7 @@ const App = struct {
         const worker = try std.heap.page_allocator.create(McpOAuthWorker);
         errdefer std.heap.page_allocator.destroy(worker);
         worker.* = .{
-            .app = self,
+            .allocator = self.allocator,
             .io = self.io,
             .listener = listener,
             .transaction = transaction,
@@ -890,12 +897,39 @@ const App = struct {
             std.heap.page_allocator.destroy(worker);
         }
         switch (worker.outcome) {
-            .success => self.mcp_last_error = null,
+            .success => |*pending| {
+                self.finalizeMcpOAuth(pending) catch |err| {
+                    self.mcp_last_error = mcpReason(err);
+                    runtime.recordDispatchError("mcp_oauth", err);
+                    return;
+                };
+                self.mcp_last_error = null;
+            },
             .failure => |err| {
                 self.mcp_last_error = mcpReason(err);
                 runtime.recordDispatchError("mcp_oauth", err);
             },
         }
+    }
+
+    fn finalizeMcpOAuth(self: *App, pending: *const mcp_oauth.PendingSession) !void {
+        try self.mcp_main_thread.assertCurrent();
+        const runtime = self.runtime orelse return error.RuntimeUnavailable;
+        const record = mcp_credentials.Record{
+            .client_id = pending.clientId(),
+            .access_token = pending.accessToken(),
+            .refresh_token = pending.refreshToken(),
+            .expires_at_unix = pending.expires_at_unix,
+        };
+        var native_store = NativeMcpCredentialStore{
+            .runtime = runtime,
+            .main_thread = self.mcp_main_thread,
+        };
+        try mcp_bridge.save(native_store.interface(), record);
+        const public = try mcp_bridge.probe(self.allocator, self.mcpAgent(), record);
+        defer self.allocator.free(public);
+        if (!std.mem.startsWith(u8, public, "{\"status\":\"connected\","))
+            return error.AgentRejected;
     }
 
     fn cancelMcpOAuthWorker(self: *App) void {
@@ -979,6 +1013,7 @@ const NativeCredentialStore = struct {
 
 const NativeMcpCredentialStore = struct {
     runtime: *native_sdk.Runtime,
+    main_thread: mcp_oauth.MainThreadGate,
 
     fn interface(self: *NativeMcpCredentialStore) mcp_bridge.CredentialStore {
         return .{
@@ -991,6 +1026,7 @@ const NativeMcpCredentialStore = struct {
 
     fn get(context: *anyopaque, output: []u8) anyerror!?[]const u8 {
         const self: *NativeMcpCredentialStore = @ptrCast(@alignCast(context));
+        try self.main_thread.assertCurrent();
         return self.runtime.options.platform.services.getCredential(.{
             .service = mcp_credentials.service,
             .account = mcp_credentials.account,
@@ -1004,6 +1040,7 @@ const NativeMcpCredentialStore = struct {
 
     fn set(context: *anyopaque, value: []const u8) anyerror!void {
         const self: *NativeMcpCredentialStore = @ptrCast(@alignCast(context));
+        try self.main_thread.assertCurrent();
         self.runtime.options.platform.services.setCredential(.{
             .service = mcp_credentials.service,
             .account = mcp_credentials.account,
@@ -1017,6 +1054,7 @@ const NativeMcpCredentialStore = struct {
 
     fn delete(context: *anyopaque) anyerror!bool {
         const self: *NativeMcpCredentialStore = @ptrCast(@alignCast(context));
+        try self.main_thread.assertCurrent();
         self.runtime.options.platform.services.deleteCredential(.{
             .service = mcp_credentials.service,
             .account = mcp_credentials.account,
@@ -1348,11 +1386,11 @@ const OAuthWorker = struct {
 
 const McpOAuthWorker = struct {
     const Outcome = union(enum) {
-        success,
+        success: mcp_oauth.PendingSession,
         failure: anyerror,
     };
 
-    app: *App,
+    allocator: std.mem.Allocator,
     io: std.Io,
     listener: std.Io.net.Server,
     transaction: oauth.Transaction,
@@ -1399,7 +1437,7 @@ const McpOAuthWorker = struct {
         defer std.crypto.secureZero(u8, &response_buffer);
         const response = try oauthHttpRequest(
             self.io,
-            self.app.allocator,
+            self.allocator,
             .POST,
             mcp_oauth.token_endpoint,
             "application/x-www-form-urlencoded",
@@ -1410,22 +1448,11 @@ const McpOAuthWorker = struct {
         defer std.crypto.secureZero(u8, &token_storage);
         const tokens = try mcp_oauth.parseTokenResponse(response, &token_storage);
         const now_unix = std.Io.Clock.real.now(self.io).toSeconds();
-        const expires_at = std.math.add(i64, now_unix, @as(i64, @intCast(tokens.expires_in))) catch
-            return error.InvalidTokenResponse;
-        const record = mcp_credentials.Record{
-            .client_id = self.clientId(),
-            .access_token = tokens.access_token,
-            .refresh_token = tokens.refresh_token,
-            .expires_at_unix = expires_at,
-        };
-        const runtime = self.app.runtime orelse return error.RuntimeUnavailable;
-        var native_store = NativeMcpCredentialStore{ .runtime = runtime };
-        try mcp_bridge.save(native_store.interface(), record);
-        const public = try mcp_bridge.probe(self.app.allocator, self.app.mcpAgent(), record);
-        defer self.app.allocator.free(public);
-        if (!std.mem.startsWith(u8, public, "{\"status\":\"connected\","))
-            return error.AgentRejected;
-        self.outcome = .success;
+        self.outcome = .{ .success = try mcp_oauth.PendingSession.init(
+            self.clientId(),
+            tokens,
+            now_unix,
+        ) };
     }
 
     fn join(self: *McpOAuthWorker) void {
@@ -1437,6 +1464,10 @@ const McpOAuthWorker = struct {
     fn deinit(self: *McpOAuthWorker) void {
         self.control.closeAll(self.io);
         self.transaction.clear();
+        switch (self.outcome) {
+            .success => |*pending| pending.clear(),
+            .failure => {},
+        }
         std.crypto.secureZero(u8, &self.client_id);
         self.client_id_len = 0;
     }
@@ -1490,6 +1521,7 @@ pub fn main(init: std.process.Init) !void {
         .allocator = init.gpa,
         .io = init.io,
         .transfers = file_transfer.TransferManager.init(init.io),
+        .mcp_main_thread = mcp_oauth.MainThreadGate.capture(),
     };
     app.startAgent();
     defer app.stopAgent();
