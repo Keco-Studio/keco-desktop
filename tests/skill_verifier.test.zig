@@ -199,3 +199,46 @@ test "packaging fixture package verifies and extracts without translation" {
         "1.0.0",
     ));
 }
+
+test "installed packages verify nested portable paths and still reject tampering" {
+    const allocator = std.testing.allocator;
+    const skill = "---\nname: keco-create-map\n---\n";
+    const nested_body = "Nested reference content\n";
+    var nested_digest: [32]u8 = undefined;
+    Sha256.hash(nested_body, &nested_digest, .{});
+    const nested_hex = std.fmt.bytesToHex(nested_digest, .lower);
+    const extra_file = try std.fmt.allocPrint(allocator, ",\"references/shared/contract.md\":\"sha256:{s}\"", .{&nested_hex});
+    defer allocator.free(extra_file);
+    const manifest = try manifestFor(allocator, skill, "keco-create-map", "1.2.0", extra_file);
+    defer allocator.free(manifest);
+    const bytes = try zip(allocator, &.{
+        .{ .name = "keco-skill.json", .body = manifest },
+        .{ .name = "SKILL.md", .body = skill },
+        .{ .name = "references/shared/contract.md", .body = nested_body },
+    });
+    defer allocator.free(bytes);
+    const kp = try keyPair();
+    const signature = (try kp.sign(bytes, null)).toBytes();
+    const entry = try entryFor(bytes, "keco-create-map", "1.2.0");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const checked = verifier.Verifier.init(kp.public_key.toBytes());
+    const metadata = try checked.inspectPackage(allocator, bytes, &signature, entry, "1.0.0");
+    try checked.verifyAndExtract(allocator, std.testing.io, bytes, &signature, entry, tmp.dir);
+    var installed_dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true });
+    defer installed_dir.close(std.testing.io);
+    const installed = try checked.inspectInstalled(allocator, std.testing.io, installed_dir, "keco-create-map", "1.2.0", "1.0.0");
+    try std.testing.expectEqual(metadata.manifest_digest, installed.manifest_digest);
+    try std.testing.expectEqual(metadata.permissions_digest, installed.permissions_digest);
+    try std.testing.expect(installed.runtime_compatible);
+    try std.testing.expect(installed.requires_keco_mcp);
+
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "references/shared/contract.md", .data = "tampered" });
+    try std.testing.expectError(error.FileDigestMismatch, checked.inspectInstalled(allocator, std.testing.io, installed_dir, "keco-create-map", "1.2.0", "1.0.0"));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "references/shared/contract.md", .data = nested_body });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "references/shared/extra.md", .data = "undeclared" });
+    try std.testing.expectError(error.UndeclaredFile, checked.inspectInstalled(allocator, std.testing.io, installed_dir, "keco-create-map", "1.2.0", "1.0.0"));
+    try tmp.dir.deleteFile(std.testing.io, "references/shared/extra.md");
+    try tmp.dir.deleteFile(std.testing.io, "references/shared/contract.md");
+    try std.testing.expectError(error.MissingFile, checked.inspectInstalled(allocator, std.testing.io, installed_dir, "keco-create-map", "1.2.0", "1.0.0"));
+}
