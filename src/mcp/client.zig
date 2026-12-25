@@ -63,6 +63,31 @@ pub const StdHttpExchange = struct {
         return .{ .context = self, .requestFn = request };
     }
 
+    pub fn requestOptions(headers: []const std.http.Header) std.http.Client.RequestOptions {
+        return .{
+            .keep_alive = false,
+            .redirect_behavior = .not_allowed,
+            .headers = .{ .accept_encoding = .{ .override = "identity" } },
+            .extra_headers = headers,
+        };
+    }
+
+    pub fn requestHeaders(
+        headers: *[5]std.http.Header,
+        authorization_value: []const u8,
+        session_id: ?[]const u8,
+    ) []const std.http.Header {
+        headers[0] = .{ .name = "authorization", .value = authorization_value };
+        headers[1] = .{ .name = "content-type", .value = "application/json" };
+        headers[2] = .{ .name = "accept", .value = "application/json, text/event-stream" };
+        headers[3] = .{ .name = "MCP-Protocol-Version", .value = protocol_version };
+        if (session_id) |value| {
+            headers[4] = .{ .name = "MCP-Session-Id", .value = value };
+            return headers;
+        }
+        return headers[0..4];
+    }
+
     fn request(context: *anyopaque, request_value: Request) anyerror!Response {
         const self: *StdHttpExchange = @ptrCast(@alignCast(context));
         self.clearStorage();
@@ -80,23 +105,10 @@ pub const StdHttpExchange = struct {
             .{request_value.access_token},
         );
         var headers: [5]std.http.Header = undefined;
-        headers[0] = .{ .name = "authorization", .value = authorization_value };
-        headers[1] = .{ .name = "content-type", .value = "application/json" };
-        headers[2] = .{ .name = "accept", .value = "application/json" };
-        headers[3] = .{ .name = "MCP-Protocol-Version", .value = protocol_version };
-        var header_count: usize = 4;
-        if (request_value.session_id) |value| {
-            headers[header_count] = .{ .name = "MCP-Session-Id", .value = value };
-            header_count += 1;
-        }
+        const request_headers = requestHeaders(&headers, authorization_value, request_value.session_id);
 
         const uri = try std.Uri.parse(endpoint);
-        var http_request = try self.client.request(.POST, uri, .{
-            .keep_alive = false,
-            .redirect_behavior = .not_allowed,
-            .headers = .{ .accept_encoding = .{ .override = "identity" } },
-            .privileged_headers = headers[0..header_count],
-        });
+        var http_request = try self.client.request(.POST, uri, requestOptions(request_headers));
         defer http_request.deinit();
         http_request.transfer_encoding = .{ .content_length = request_value.body.len };
         var request_body = try http_request.sendBodyUnflushed(&.{});
@@ -257,8 +269,9 @@ pub fn publicError(err: anyerror) []const u8 {
 
 fn validateSecret(value: []const u8) !void {
     if (value.len == 0 or value.len > max_access_token_bytes or
-        !std.unicode.utf8ValidateSlice(value) or std.mem.indexOfScalar(u8, value, 0) != null)
+        !std.unicode.utf8ValidateSlice(value))
         return error.InvalidAccessToken;
+    for (value) |byte| if (std.ascii.isControl(byte)) return error.InvalidAccessToken;
 }
 
 fn validateSessionId(value: []const u8) !void {

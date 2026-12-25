@@ -92,11 +92,21 @@ pub const Verifier = struct {
         while (try walker.next(io)) |entry| {
             if (entry.kind == .directory) continue;
             if (entry.kind != .file) return error.UnsupportedArchiveEntry;
-            if (std.mem.eql(u8, entry.path, "keco-skill.json")) continue;
+            var path_storage: [types.Limits.path_bytes]u8 = undefined;
+            const path = if (std.fs.path.sep == '\\') blk: {
+                if (entry.path.len > path_storage.len) return error.InvalidPackagePath;
+                const normalized = path_storage[0..entry.path.len];
+                @memcpy(normalized, entry.path);
+                for (normalized) |*byte| if (byte.* == '\\') {
+                    byte.* = '/';
+                };
+                break :blk normalized;
+            } else entry.path;
+            if (std.mem.eql(u8, path, "keco-skill.json")) continue;
             package_file_count = std.math.add(usize, package_file_count, 1) catch
                 return error.ArchiveLimitExceeded;
             if (package_file_count > types.Limits.files) return error.ArchiveLimitExceeded;
-            const expected_digest = package_manifest.fileDigest(entry.path) orelse
+            const expected_digest = package_manifest.fileDigest(path) orelse
                 return error.UndeclaredFile;
             const body = try entry.dir.readFileAlloc(
                 io,
@@ -109,7 +119,7 @@ pub const Verifier = struct {
             Sha256.hash(body, &actual_digest, .{});
             if (!std.crypto.timing_safe.eql([Sha256.digest_length]u8, actual_digest, expected_digest))
                 return error.FileDigestMismatch;
-            if (std.mem.eql(u8, entry.path, "SKILL.md"))
+            if (std.mem.eql(u8, path, "SKILL.md"))
                 try manifest_module.validateSkillMarkdown(body, expected_id);
         }
         if (package_file_count != package_manifest.fileCount()) return error.MissingFile;
